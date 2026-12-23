@@ -1,0 +1,31 @@
+cff-version: 1.2.0
+message: "If you use this code, benchmark, or results in your research, please cite the paper below."
+title: "Surviving the Delay Cliff in Continuous Control RL: When Smooth Open-Loop Smith Prediction Beats Recurrent Policies and Neural Filtering"
+authors:
+  - family-names: Pareek
+    given-names: Manu
+    email: mpareek@gatech.edu
+    affiliation: Georgia Institute of Technology
+  - family-names: Shah
+    given-names: Arya
+    email: aryashah@gatech.edu
+    affiliation: Georgia Institute of Technology
+  - family-names: Purohit
+    given-names: Atul
+    email: atul.purohit@live.com
+date-released: 2026-12-21
+license: MIT
+repository-code: "https://github.com/manupareekk/delay-cliff-rl"
+url: "https://manupareekk.github.io/delay-cliff-rl/"
+identifiers:
+  - type: other
+    value: "arXiv:2612.25689"
+keywords:
+  - reinforcement learning
+  - delayed control
+  - continuous control
+  - smith prediction
+  - mujoco
+  - brax
+  - ppo
+  - td3

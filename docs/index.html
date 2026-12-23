@@ -1,0 +1,595 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Surviving the Delay Cliff in Continuous Control RL</title>
+  <meta name="description" content="When Smooth Open-Loop Smith Prediction Beats Recurrent Policies and Neural Filtering — arXiv:2612.25689" />
+  <meta property="og:title" content="Surviving the Delay Cliff in Continuous Control RL" />
+  <meta property="og:description" content="683 trained policies across PPO, TD3, and zero-shot sim-to-sim transfer." />
+  <meta property="og:image" content="assets/humanoid_delay4_poster.jpg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css?family=Google+Sans|Noto+Sans|Castoro&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg: #ffffff;
+      --bg-alt: #f5f5f5;
+      --ink: #363636;
+      --body: #4a4a4a;
+      --muted: #6e6e6e;
+      --link: #3273dc;
+      --link-hover: #2352a0;
+      --border: #dbdbdb;
+      --max: 960px;
+      --narrow: 780px;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--body);
+      font-family: 'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      font-size: 16px;
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+    }
+    h1, h2, h3, .pub-title, .pub-authors {
+      font-family: 'Google Sans', 'Noto Sans', sans-serif;
+      color: var(--ink);
+    }
+    a { color: var(--link); text-decoration: none; }
+    a:hover { color: var(--link-hover); text-decoration: underline; }
+    code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+
+    .container { max-width: var(--max); margin: 0 auto; padding: 0 24px; }
+    .container.is-narrow { max-width: var(--narrow); }
+
+    /* Hero */
+    .hero { padding: 56px 0 36px; text-align: center; background: var(--bg); }
+    .pub-title {
+      font-size: clamp(26px, 4vw, 42px);
+      font-weight: 700;
+      line-height: 1.18;
+      margin: 0 auto 18px;
+      max-width: 900px;
+    }
+    .pub-authors {
+      font-size: 19px;
+      line-height: 1.5;
+      margin-bottom: 6px;
+    }
+    .author-block { display: inline-block; margin: 0 8px; }
+    .pub-affil {
+      font-size: 16px;
+      color: var(--body);
+      margin-bottom: 6px;
+    }
+    .pub-venue {
+      font-size: 14px;
+      color: var(--muted);
+      margin-bottom: 22px;
+    }
+    .link-row {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 10px;
+    }
+    .ext-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      background: #363636;
+      color: #ffffff;
+      font-family: 'Google Sans', 'Noto Sans', sans-serif;
+      font-size: 14.5px;
+      font-weight: 500;
+      padding: 8px 17px;
+      border-radius: 9999px;
+      border: none;
+      transition: background 0.15s ease;
+      cursor: pointer;
+    }
+    .ext-btn:hover { background: #1f1f1f; color: #fff; text-decoration: none; }
+    .ext-btn svg { width: 15px; height: 15px; fill: currentColor; flex-shrink: 0; }
+
+    /* Teaser */
+    .teaser { padding: 6px 0 44px; text-align: center; }
+    .teaser img {
+      display: block;
+      width: 100%;
+      height: auto;
+      border-radius: 6px;
+      border: 1px solid #eaeaea;
+      cursor: zoom-in;
+      background: #fff;
+    }
+    .teaser-caption {
+      font-size: 15px;
+      color: var(--body);
+      max-width: 840px;
+      margin: 14px auto 0;
+      line-height: 1.55;
+    }
+
+    /* Bands */
+    .band { padding: 48px 0; background: var(--bg); }
+    .band.is-light { background: var(--bg-alt); }
+    h2.title {
+      font-size: 28px;
+      font-weight: 700;
+      text-align: center;
+      margin: 0 0 22px;
+    }
+    h3.subtitle {
+      font-size: 20px;
+      font-weight: 600;
+      margin: 28px 0 12px;
+      color: var(--ink);
+    }
+    .abstract p {
+      font-size: 15.8px;
+      line-height: 1.7;
+      text-align: justify;
+      margin: 0 0 14px;
+    }
+    .abstract p:last-child { margin-bottom: 0; }
+
+    .status-note {
+      font-size: 13.5px;
+      color: var(--muted);
+      text-align: center;
+      margin-top: 16px;
+      font-style: italic;
+    }
+
+    /* Figures */
+    .fig { margin: 0 0 32px; }
+    .fig:last-child { margin-bottom: 0; }
+    .fig img {
+      display: block;
+      width: 100%;
+      height: auto;
+      background: #fff;
+      border: 1px solid #e6e6e6;
+      border-radius: 6px;
+      padding: 8px;
+      cursor: zoom-in;
+    }
+    .fig-cap {
+      font-size: 14px;
+      color: var(--muted);
+      margin-top: 8px;
+      line-height: 1.5;
+    }
+    .fig-cap strong { color: var(--ink); }
+    .grid-2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 24px;
+      margin-bottom: 32px;
+    }
+    .grid-2 .fig { margin-bottom: 0; }
+
+    /* Findings list */
+    ul.bullets {
+      font-size: 15.5px;
+      line-height: 1.68;
+      padding-left: 22px;
+      margin: 0 0 28px;
+    }
+    ul.bullets li { margin-bottom: 10px; }
+
+    /* Tables */
+    .tab-row {
+      display: flex;
+      justify-content: center;
+      gap: 8px;
+      margin-bottom: 18px;
+      flex-wrap: wrap;
+    }
+    .tab-btn {
+      font-family: 'Google Sans', 'Noto Sans', sans-serif;
+      font-size: 14px;
+      font-weight: 500;
+      padding: 6px 14px;
+      border-radius: 4px;
+      border: 1px solid var(--border);
+      background: #fff;
+      color: var(--body);
+      cursor: pointer;
+    }
+    .tab-btn.active {
+      background: #363636;
+      color: #fff;
+      border-color: #363636;
+    }
+    .tbl-panel { display: none; }
+    .tbl-panel.active { display: block; }
+    .table-wrap { overflow-x: auto; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 14px;
+      background: #fff;
+      border: 1px solid var(--border);
+      min-width: 600px;
+      font-variant-numeric: tabular-nums;
+    }
+    th, td {
+      padding: 10px 12px;
+      border-bottom: 1px solid #ededed;
+      text-align: right;
+    }
+    th:first-child, td:first-child { text-align: left; font-weight: 600; color: var(--ink); }
+    thead th {
+      background: #fafafa;
+      border-bottom: 1.5px solid #cfcfcf;
+      font-weight: 700;
+      color: var(--ink);
+      white-space: nowrap;
+    }
+    tbody tr:nth-child(even) { background: #fcfcfc; }
+    tbody tr:hover { background: #f5f7fb; }
+    .best { font-weight: 700; color: #111; }
+    .tbl-note { font-size: 13px; color: var(--muted); margin-top: 10px; }
+
+    /* Code / BibTeX */
+    .pre-wrap { position: relative; }
+    pre {
+      margin: 0;
+      padding: 18px 20px;
+      background: var(--bg-alt);
+      border-radius: 6px;
+      overflow-x: auto;
+      font-size: 13px;
+      line-height: 1.55;
+      color: #2b2b2b;
+    }
+    .band.is-light pre { background: #ffffff; border: 1px solid #e2e2e2; }
+    .copy-btn {
+      position: absolute;
+      top: 10px;
+      right: 10px;
+      background: #ffffff;
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      padding: 4px 10px;
+      font-size: 12px;
+      color: var(--ink);
+      cursor: pointer;
+    }
+    .copy-btn:hover { background: #f0f0f0; }
+
+    /* Footer */
+    footer {
+      background: var(--bg-alt);
+      padding: 36px 24px 44px;
+      text-align: center;
+      font-size: 13.5px;
+      color: var(--muted);
+    }
+    footer p { max-width: 680px; margin: 6px auto 0; }
+
+    /* Lightbox */
+    .lb {
+      display: none;
+      position: fixed;
+      inset: 0;
+      z-index: 100;
+      background: rgba(20, 20, 20, 0.9);
+      padding: 24px;
+      align-items: center;
+      justify-content: center;
+      flex-direction: column;
+      gap: 12px;
+      cursor: zoom-out;
+    }
+    .lb.open { display: flex; }
+    .lb img { max-width: 95vw; max-height: 82vh; background: #fff; border-radius: 4px; }
+    .lb-cap { color: #f0f0f0; font-size: 13.5px; max-width: 780px; text-align: center; }
+
+    @media (max-width: 760px) {
+      .hero { padding: 38px 0 24px; }
+      .grid-2 { grid-template-columns: 1fr; }
+      .abstract p { text-align: left; }
+    }
+  </style>
+</head>
+<body>
+  <section class="hero">
+    <div class="container">
+      <h1 class="pub-title">Surviving the Delay Cliff in Continuous Control RL:<br />When Smooth Open-Loop Smith Prediction Beats Recurrent Policies and Neural Filtering</h1>
+      <div class="pub-authors">
+        <span class="author-block"><a href="https://manupareek.com" target="_blank" rel="noopener">Manu Pareek</a><sup>1</sup>,</span>
+        <span class="author-block">Arya Shah<sup>1</sup>,</span>
+        <span class="author-block">Atul Purohit</span>
+      </div>
+      <div class="pub-affil"><sup>1</sup>Georgia Institute of Technology</div>
+      <div class="pub-venue">arXiv:2612.25689v2 (cs.LG, cs.RO, eess.SY) &middot; Revised Dec 21, 2026 &middot; 17 pages &middot; Simulation Study</div>
+      <div class="link-row">
+        <a class="ext-btn" href="https://github.com/manupareekk/delay-cliff-rl/blob/main/paper/main.pdf" target="_blank" rel="noopener">
+          <svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8l-6-6zm4 18H6V4h7v5h5v11z"/></svg>
+          Paper
+        </a>
+        <a class="ext-btn" href="https://arxiv.org/abs/2612.25689" target="_blank" rel="noopener">
+          <svg viewBox="0 0 24 24"><path d="M12 2 4 7v10l8 5 8-5V7l-8-5zm0 2.3L17.9 8 12 11.7 6.1 8 12 4.3zM6 9.8l5 3.1v6.2l-5-3.1V9.8zm7 9.3v-6.2l5-3.1v6.2l-5 3.1z"/></svg>
+          arXiv
+        </a>
+        <a class="ext-btn" href="https://github.com/manupareekk/delay-cliff-rl" target="_blank" rel="noopener">
+          <svg viewBox="0 0 24 24"><path d="M12 .5A11.5 11.5 0 0 0 .5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.55v-2.16c-3.2.7-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.71 1.26 3.37.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.68 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.77 0c2.2-1.49 3.16-1.18 3.16-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.83 1.19 3.09 0 4.41-2.69 5.38-5.26 5.67.41.36.78 1.06.78 2.14v3.17c0 .3.21.66.8.55A11.5 11.5 0 0 0 23.5 12 11.5 11.5 0 0 0 12 .5z"/></svg>
+          Code
+        </a>
+        <a class="ext-btn" href="https://github.com/manupareekk/delay-cliff-rl/blob/main/results/v5_summary_report.md" target="_blank" rel="noopener">
+          <svg viewBox="0 0 24 24"><path d="M3 3h18v2H3V3zm0 4h12v2H3V7zm0 4h18v2H3v-2zm0 4h12v2H3v-2zm0 4h18v2H3v-2z"/></svg>
+          Results Tables
+        </a>
+        <a class="ext-btn" href="#bibtex">
+          <svg viewBox="0 0 24 24"><path d="M6 17h3l2-4V7H5v6h3l-2 4zm8 0h3l2-4V7h-6v6h3l-2 4z"/></svg>
+          BibTeX
+        </a>
+      </div>
+    </div>
+  </section>
+
+  <section class="teaser">
+    <div class="container">
+      <video controls autoplay muted loop playsinline poster="assets/g1_delay4_clean_poster.png" style="display:block;width:100%;height:auto;border-radius:6px;border:1px solid #eaeaea;background:#fff;">
+        <source src="assets/g1_delay4_clean.mp4" type="video/mp4" />
+      </video>
+      <p class="teaser-caption">
+        <strong>Unitree G1 under Δ = 4 observation delay (MuJoCo, 50 Hz control, 0.8 m/s forward):</strong> No delay stays upright across the full rollout; 4-step observation delay (80 ms) loses balance and falls at 1.28 s.
+      </p>
+      <p class="status-note">All experiments are conducted in simulation (MuJoCo / Brax).</p>
+    </div>
+  </section>
+
+  <section class="band is-light">
+    <div class="container is-narrow abstract">
+      <h2 class="title">Abstract</h2>
+      <p>Continuous-control reinforcement learning (RL) policies trained without latency suffer sharp return collapse under multi-step delays. Across five MuJoCo benchmarks, Vanilla Proximal Policy Optimization (PPO) loses 91% of its return under three- to five-step delays, while recurrent and action-buffer baselines either collapse beyond their training horizon or sacrifice nominal return. A common remedy pairs a learned dynamics model (Neural Smith Prediction) with a closed-loop neural filter (<em>K</em><sub>ψ</sub>) to denoise delayed observations before rolling forward.</p>
+      <p>Across an initial 468-policy suite and an expanded 215-policy controlled suite (683 unique trained policies spanning PPO, Twin Delayed DDPG (TD3), and zero-shot simulator transfer), we find that closed-loop filtering is often unnecessary, while noise robustness depends critically on whether sensor noise is injected before or after observation normalization. Under matched evaluation at four-step delay, raw-space Gaussian noise (σ = 0.05) degrades all predictors (0.362–0.405 PPO-normalized IQM), whereas normalized-space noise preserves strong return (0.859–0.868 IQM), showing that an earlier 0.380-vs.-0.750 comparison reflected mismatched noise protocols rather than regularization alone.</p>
+      <p>Across 36 Holm-Bonferroni corrected paired Wilcoxon tests on identical PPO checkpoints, we find no statistically significant improvement from learned filtering over open-loop prediction (<em>p</em><sub>holm</sub> ≥ 0.052). A 90-configuration coupling-weight sweep (λ<sub>c</sub> ∈ [0, 0.4], 60 newly trained policies) reveals a non-monotonic trade-off, while delay-misspecification tests show stronger sensitivity to underestimating than overestimating delay. Open-loop four-step rollouts take 0.50–0.55 ms median GPU forward latency (0.16–0.38 ms CPU), and rollout directional error gain correlates negatively with return (ρ = −0.296, <em>p</em> = 8.0 × 10<sup>−4</sup>).</p>
+    </div>
+  </section>
+
+  <section class="band">
+    <div class="container">
+      <h2 class="title">Method &amp; Key Findings</h2>
+      <div class="fig">
+        <img src="assets/figs/fig0_overview.png" alt="Open-loop Smith prediction vs closed-loop innovation filtering" data-cap="Open-loop re-anchoring resets prior model error at every incoming observation, whereas closed-loop filtering carries forward prior state predictions." />
+        <p class="fig-cap"><strong>Open-loop re-anchoring vs. closed-loop innovation filtering.</strong> Resetting prior model error at each incoming delayed observation avoids recursive contact-model bias accumulation.</p>
+      </div>
+      <ul class="bullets">
+        <li><strong>Closed-loop filtering is often unnecessary:</strong> Across 36 Holm-Bonferroni corrected paired Wilcoxon tests on identical PPO checkpoints, adding a learned filter (<em>K</em><sub>ψ</sub>) gives no statistically significant improvement over open-loop Smith prediction (<em>p</em><sub>holm</sub> ≥ 0.052; <em>p</em><sub>holm</sub> = 1.0 under all matched noise levels). On TD3, open-loop beats +Filter on the same checkpoint under noise and 1.25× gravity.</li>
+        <li><strong>Noise normalization protocol drives the gap:</strong> Under matched Δ = 4 evaluation, raw-space Gaussian noise (σ = 0.05) degrades every predictor to 0.362–0.405 IQM, while normalized-space noise preserves 0.859–0.868 IQM.</li>
+        <li><strong>Sub-millisecond control rates:</strong> Open-loop 4-step rollouts run at 0.498 ms (2,009 Hz) on T4 GPU and 0.161 ms (6,223 Hz) on CPU for Ant; adding the Kalman filter increases GPU latency by 31–42%.</li>
+      </ul>
+    </div>
+  </section>
+
+  <section class="band is-light">
+    <div class="container">
+      <h2 class="title">Experiments &amp; Visuals</h2>
+      <div class="fig">
+        <img src="assets/figs/fig1_delay_cliff.png" alt="The Delay Cliff across five MuJoCo benchmarks" data-cap="Normalized IQM return (5 seeds, 95% bootstrap CI) across five MuJoCo benchmarks. Shaded regions denote OOD delays Δ ∈ {3, 4, 5}." />
+        <p class="fig-cap"><strong>The Delay Cliff (5 MuJoCo Benchmarks).</strong> Vanilla PPO, GRU-Delay, and DCAC-PPO collapse OOD, while AB-PPO (H=5) pays a nominal conservatism tax.</p>
+      </div>
+      <div class="fig">
+        <video controls muted loop playsinline poster="assets/results_poster.png" style="display:block;width:100%;height:auto;border-radius:6px;border:1px solid #e6e6e6;background:#fff;">
+          <source src="assets/results_demo.mp4" type="video/mp4" />
+        </video>
+        <p class="fig-cap"><strong>Results Summary.</strong> Overview of the delay cliff, matched noise normalization ablations, and inference latency.</p>
+      </div>
+      <div class="grid-2">
+        <div class="fig">
+          <img src="assets/figs/fig_matched_noise.png" alt="Matched raw vs normalized noise" data-cap="Matched raw- vs. normalized-space sensor noise and same-checkpoint filter ablation across 125 PPO policies (Δ = 4)." />
+          <p class="fig-cap"><strong>Matched Noise &amp; Filter Ablation.</strong> Raw-space noise degrades all predictors equally; normalized-space noise preserves 0.859–0.868 IQM.</p>
+        </div>
+        <div class="fig">
+          <img src="assets/figs/fig_delay_misspec.png" alt="Delay estimation error" data-cap="Delay misspecification (true Δ = 4), unobserved variable delay Δ_t ~ U{2..6}, and combined obs+act delay." />
+          <p class="fig-cap"><strong>Delay Estimation Error.</strong> Underestimating delay degrades more steeply than overestimating it; open-loop retains 0.687 IQM under variable delay.</p>
+        </div>
+      </div>
+      <div class="grid-2">
+        <div class="fig">
+          <img src="assets/figs/fig_lambda_pareto.png" alt="Coupling weight Pareto sweep" data-cap="Coupling-weight λ_c Pareto frontier across 90 configurations (60 newly trained policies, seeds 0–2)." />
+          <p class="fig-cap"><strong>Coupling-Weight λ<sub>c</sub> Pareto Sweep.</strong> λ<sub>c</sub> = 0.025 peaks on nominal &amp; gravity shift; λ<sub>c</sub> = 0.200 peaks on OOD delay &amp; jitter.</p>
+        </div>
+        <div class="fig">
+          <img src="assets/figs/fig_latency_benchmark.png" alt="Inference latency benchmark" data-cap="GPU and CPU inference latency (p50/p95/p99) and maximum control frequency across Ant and Humanoid." />
+          <p class="fig-cap"><strong>Inference Latency.</strong> Open-loop PC-NSP runs at 0.498 ms (2,009 Hz) on Ant GPU vs. 0.664 ms (+33%) with Kalman filtering.</p>
+        </div>
+      </div>
+      <div class="grid-2">
+        <div class="fig">
+          <img src="assets/figs/fig3_compound_shifts.png" alt="Compound shifts and sim-to-sim transfer" data-cap="Compound shifts at Δ = 4 across five morphologies and zero-shot Brax spring → positional physics-engine transfer." />
+          <p class="fig-cap"><strong>Compound Shifts &amp; Sim-to-Sim Transfer.</strong> Zero-shot Brax spring → positional physics-engine transfer on Ant and HalfCheetah.</p>
+        </div>
+        <div class="fig">
+          <img src="assets/figs/fig_td3_ablation.png" alt="Same-checkpoint TD3 ablation" data-cap="Same-checkpoint TD3 open-loop vs. +Filter ablation across Ant, HalfCheetah, and Hopper (5 seeds)." />
+          <p class="fig-cap"><strong>Off-Policy TD3 Ablation.</strong> Open-loop beats +Filter on the same checkpoint under norm noise (<em>p</em> = 0.012) and 1.25× gravity (<em>p</em> = 0.030).</p>
+        </div>
+      </div>
+      <div class="fig">
+        <img src="assets/figs/fig2_mechanism_prop1.png" alt="Directional error gain vs return" data-cap="Empirical directional error gain along actual Δ = 4 rollout residuals across 125 predictor-based PPO policies (partial Spearman ρ = −0.296, p = 8.0×10⁻⁴)." />
+        <p class="fig-cap"><strong>Directional Error-Gain Bound.</strong> Empirical directional error gain along Δ = 4 rollout residuals correlates negatively with return (ρ = −0.296, <em>p</em> = 8.0 × 10<sup>−4</sup>).</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="band">
+    <div class="container">
+      <h2 class="title">Quantitative Results</h2>
+      <div class="tab-row">
+        <button class="tab-btn active" data-tab="t-noise">Noise &amp; Shifts (Δ=4)</button>
+        <button class="tab-btn" data-tab="t-misspec">Delay Misspecification</button>
+        <button class="tab-btn" data-tab="t-latency">Inference Latency</button>
+      </div>
+
+      <div class="tbl-panel active" id="t-noise">
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Scenario</th>
+                <th>Vanilla PPO</th>
+                <th>PC-NSP Base (OL)</th>
+                <th>Matched-Reg (OL)</th>
+                <th>Coupled (OL)</th>
+                <th>Coupled (+Filter)</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><td>Nominal (Δ=0)</td><td>1.005</td><td>0.966</td><td class="best">1.030</td><td>0.960</td><td>0.967</td></tr>
+              <tr><td>OOD Δ=4</td><td>0.066</td><td>0.843</td><td>0.886</td><td class="best">0.889</td><td>0.880</td></tr>
+              <tr><td>Raw Noise σ=0.05 (Δ=4)</td><td>0.051</td><td>0.398</td><td>0.362</td><td>0.399</td><td class="best">0.405</td></tr>
+              <tr><td>Norm Noise σ=0.05 (Δ=4)</td><td>0.065</td><td>0.822</td><td class="best">0.868</td><td>0.859</td><td>0.859</td></tr>
+              <tr><td>Norm Noise σ=0.10 (Δ=4)</td><td>0.068</td><td>0.777</td><td>0.799</td><td>0.807</td><td class="best">0.817</td></tr>
+              <tr><td>Gravity 1.25× (Δ=4)</td><td>0.048</td><td>0.761</td><td class="best">0.768</td><td>0.703</td><td>0.713</td></tr>
+              <tr><td>Jitter 4±1</td><td>0.065</td><td>0.715</td><td>0.747</td><td>0.776</td><td class="best">0.782</td></tr>
+              <tr><td>Packet Drop 15% (Δ=4)</td><td>0.063</td><td>0.733</td><td>0.764</td><td>0.783</td><td class="best">0.808</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="tbl-note">PPO-normalized IQM across 5 environments × 5 seeds. Min Holm-corrected p = 0.0523 across all 9 OL vs. +Filter comparisons (p<sub>holm</sub> = 1.0 under matched noise).</p>
+      </div>
+
+      <div class="tbl-panel" id="t-misspec">
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Condition (True Δ=4)</th>
+                <th>Vanilla PPO</th>
+                <th>PC-NSP Base (OL)</th>
+                <th>Matched-Reg (OL)</th>
+                <th>Coupled (OL)</th>
+                <th>Coupled (+Filter)</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><td>Underestimate Δ̂=2 (−2)</td><td>0.066</td><td>0.202</td><td>0.223</td><td>0.272</td><td class="best">0.285</td></tr>
+              <tr><td>Underestimate Δ̂=3 (−1)</td><td>0.064</td><td>0.607</td><td>0.616</td><td class="best">0.636</td><td>0.620</td></tr>
+              <tr><td>Exact Δ̂=4 (0)</td><td>0.070</td><td>0.846</td><td>0.877</td><td>0.879</td><td class="best">0.891</td></tr>
+              <tr><td>Overestimate Δ̂=5 (+1)</td><td>0.066</td><td>0.657</td><td>0.724</td><td>0.730</td><td class="best">0.736</td></tr>
+              <tr><td>Overestimate Δ̂=6 (+2)</td><td>0.068</td><td>0.484</td><td class="best">0.534</td><td>0.502</td><td>0.515</td></tr>
+              <tr><td>Variable Δ<sub>t</sub> ~ U{2..6}</td><td>0.082</td><td>0.564</td><td class="best">0.687</td><td>0.645</td><td>0.638</td></tr>
+              <tr><td>Combined (Δ<sub>obs</sub>=2, Δ<sub>act</sub>=2)</td><td>0.068</td><td>0.833</td><td class="best">0.899</td><td>0.877</td><td>0.873</td></tr>
+              <tr><td>Pure Actuator (0, 4)</td><td>0.079</td><td>0.767</td><td class="best">0.871</td><td>0.843</td><td>0.855</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="tbl-note">PPO-normalized IQM under delay estimation error, unobserved latency variation, and split observation/action delay.</p>
+      </div>
+
+      <div class="tbl-panel" id="t-latency">
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Method (Ant, K=4)</th>
+                <th>GPU p50 (ms)</th>
+                <th>GPU Max Hz</th>
+                <th>CPU p50 (ms)</th>
+                <th>CPU Max Hz</th>
+                <th>Params</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><td>Vanilla PPO (no delay)</td><td>0.237</td><td>4,217</td><td>0.041</td><td>24,550</td><td>148k</td></tr>
+              <tr><td>AB-PPO (H=5)</td><td>0.247</td><td>4,046</td><td>0.029</td><td>34,212</td><td>172k</td></tr>
+              <tr><td>GRU-Delay</td><td>0.297</td><td>3,369</td><td>0.109</td><td>9,145</td><td>286k</td></tr>
+              <tr><td>PC-NSP (OL, K=4)</td><td class="best">0.498</td><td class="best">2,009</td><td class="best">0.161</td><td class="best">6,223</td><td>231k</td></tr>
+              <tr><td>Coupled-NSP (OL, K=4)</td><td>0.507</td><td>1,974</td><td>0.165</td><td>6,080</td><td>231k</td></tr>
+              <tr><td>Coupled-NSP + Filter</td><td>0.664</td><td>1,506</td><td>0.244</td><td>4,095</td><td>262k</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="tbl-note">Forward inference latency on T4 GPU and CPU. Humanoid follows the same trend (0.552 ms OL vs. 0.736 ms +Filter on GPU).</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="band is-light">
+    <div class="container is-narrow">
+      <h2 class="title">Reproduce</h2>
+      <div class="pre-wrap">
+        <button class="copy-btn" data-copy="repro-cmd">Copy</button>
+        <pre id="repro-cmd">git clone https://github.com/manupareekk/delay-cliff-rl.git
+cd delay-cliff-rl
+pip install -r requirements.txt
+
+python src/delay_cliff_v5.py --blocks core,sweep,td3,latency --out results/results_v5_merged.json
+python scripts/analyze_v5.py --results results/results_v5_merged.json \
+  --out-md results/v5_summary_report.md --out-json results/v5_stats_summary.json
+python scripts/plot_figures.py --summary results/v5_stats_summary.json --out-dir figures</pre>
+      </div>
+    </div>
+  </section>
+
+  <section class="band" id="bibtex">
+    <div class="container is-narrow">
+      <h2 class="title">BibTeX</h2>
+      <div class="pre-wrap">
+        <button class="copy-btn" data-copy="bib-text">Copy</button>
+        <pre id="bib-text">@article{pareek2026delaycliff,
+  title   = {Surviving the Delay Cliff in Continuous Control RL: When Smooth Open-Loop Smith Prediction Beats Recurrent Policies and Neural Filtering},
+  author  = {Pareek, Manu and Shah, Arya and Purohit, Atul},
+  journal = {arXiv preprint arXiv:2612.25689},
+  year    = {2026}
+}</pre>
+      </div>
+    </div>
+  </section>
+
+  <footer>
+    <p>
+      <a href="https://github.com/manupareekk/delay-cliff-rl">GitHub</a> &nbsp;&middot;&nbsp;
+      <a href="https://manupareek.com">manupareek.com</a> &nbsp;&middot;&nbsp;
+      <a href="https://www.linkedin.com/in/manu-pareek/">LinkedIn</a> &nbsp;&middot;&nbsp;
+      <a href="https://x.com/manupareekk">X</a>
+    </p>
+    <p>MIT License &middot; Layout adapted from the <a href="https://github.com/nerfies/nerfies.github.io">Nerfies</a> project page template.</p>
+  </footer>
+
+  <div class="lb" id="lb">
+    <img id="lb-img" src="" alt="" />
+    <div class="lb-cap" id="lb-cap"></div>
+  </div>
+
+  <script>
+    document.querySelectorAll('.tab-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+        document.querySelectorAll('.tbl-panel').forEach(p => p.classList.remove('active'));
+        btn.classList.add('active');
+        document.getElementById(btn.dataset.tab).classList.add('active');
+      });
+    });
+    document.querySelectorAll('.copy-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        navigator.clipboard.writeText(document.getElementById(btn.dataset.copy).textContent).then(() => {
+          btn.textContent = 'Copied';
+          setTimeout(() => btn.textContent = 'Copy', 1200);
+        });
+      });
+    });
+    const lb = document.getElementById('lb');
+    const lbImg = document.getElementById('lb-img');
+    const lbCap = document.getElementById('lb-cap');
+    document.querySelectorAll('.teaser img, .fig img').forEach(img => {
+      img.addEventListener('click', () => {
+        lbImg.src = img.src;
+        lbImg.alt = img.alt;
+        lbCap.textContent = img.dataset.cap || img.alt;
+        lb.classList.add('open');
+      });
+    });
+    lb.addEventListener('click', () => lb.classList.remove('open'));
+    document.addEventListener('keydown', e => { if (e.key === 'Escape') lb.classList.remove('open'); });
+  </script>
+</body>
+</html>

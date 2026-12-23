@@ -1,0 +1,587 @@
+\documentclass[10pt]{article}
+\usepackage[margin=0.92in]{geometry}
+\usepackage{times}
+\usepackage{microtype}
+\usepackage[authoryear,round]{natbib}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{placeins}
+\usepackage{multirow}
+\usepackage{xcolor}
+\usepackage{hyperref}
+\usepackage{algorithm}
+\usepackage{algorithmic}
+\usepackage{caption}
+\usepackage{subcaption}
+
+\captionsetup{font=footnotesize}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue!60!black,
+  citecolor=blue!60!black,
+  urlcolor=blue!60!black
+}
+
+\newtheorem{proposition}{Proposition}
+\newtheorem{corollary}{Corollary}
+\newtheorem{remark}{Remark}
+
+\title{\bfseries Surviving the Delay Cliff in Continuous Control RL:\\
+When Smooth Open-Loop Smith Prediction Beats\\
+Recurrent Policies and Neural Filtering}
+
+\author{
+  Manu Pareek\\
+  \texttt{mpareek@gatech.edu}
+  \and
+  Arya Shah\\
+  \texttt{aryashah@gatech.edu}
+  \and
+  Atul Purohit\\
+  \texttt{atul.purohit@live.com}
+}
+\date{}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Continuous-control reinforcement learning (RL) policies trained without latency suffer sharp return collapse under multi-step delays. Across five MuJoCo benchmarks, Vanilla Proximal Policy Optimization (PPO) loses $91\%$ of its return under three- to five-step delays, while recurrent and action-buffer baselines either collapse beyond their training horizon or sacrifice nominal return. A common remedy pairs a learned dynamics model (Neural Smith Prediction) with a closed-loop neural filter ($K_\psi$) to denoise delayed observations before rolling forward. Across an initial 468-policy suite and an expanded 215-policy controlled suite (683 unique trained policies spanning PPO, Twin Delayed DDPG (TD3), and zero-shot simulator transfer), we find that closed-loop filtering is often unnecessary, while noise robustness depends critically on whether sensor noise is injected before or after observation normalization. Under matched evaluation at four-step delay, raw-space Gaussian noise ($\sigma{=}0.05$) degrades all predictors ($0.362$--$0.405$ PPO-normalized Interquartile Mean, IQM), whereas normalized-space noise preserves strong return ($0.859$--$0.868$ IQM), showing that an earlier $0.380$-vs.-$0.750$ comparison reflected mismatched noise protocols rather than regularization alone. Across 36 Holm-Bonferroni corrected paired Wilcoxon tests on identical PPO checkpoints, we find no statistically significant improvement from learned filtering over open-loop prediction ($p_{\mathrm{holm}} \ge 0.052$), and an exploratory initial high-noise edge ($p{=}0.040$) does not persist under matched evaluation. A 90-configuration coupling-weight sweep ($\lambda_c \in [0, 0.4]$, 60 newly trained policies) reveals a non-monotonic trade-off, while delay-misspecification tests show stronger sensitivity to underestimating than overestimating delay. Open-loop four-step rollouts take $0.50$--$0.55$~ms median GPU forward latency ($0.16$--$0.38$~ms CPU), and rollout directional error gain correlates negatively with return ($\rho{=}-0.296$, $p{=}8.0{\times}10^{-4}$).
+\end{abstract}
+
+\section{Introduction}
+Real robots rarely receive sensor readings or execute commands instantaneously. Communication buses (such as ROS2, CAN, and Wi-Fi), perception pipelines, and actuator drivers introduce multi-step delays $\Delta$, timing jitter, packet drops, and sensor noise \citep{schuitema2010control,tan2018sim,hwangbo2019learning}. When a continuous-control reinforcement learning (RL) policy is trained in an idealized zero-delay simulator and deployed with even a two- to four-step delay, its return often collapses by $85\%$--$100\%$ across standard locomotion tasks. We refer to this sharp degradation as the \emph{delay cliff}.
+
+Existing delayed-RL methods handle latency in two main ways. Model-free approaches absorb delays directly inside the policy using fixed action buffers (\texttt{AB-PPO}), delay randomization (\texttt{Delay-DR}), recurrent queue encoders (\texttt{GRU-Delay}), or asymmetric critics trained with undelayed states (\texttt{DCAC-PPO}) \citep{bouteiller2021reinforcement,chen2021delay,liotet2022delayed}. Because their input distributions shift with $\Delta$, recurrent and bounded-delay policies generalize poorly when test delays exceed training delays, whereas training with a full-horizon buffer degrades nominal zero-delay performance. Model-based Neural Smith Prediction \citep{derman2021acting,karamzade2024reinforcement} avoids retraining the policy for each delay: it rolls a learned dynamics model forward through the known in-flight actions to estimate the current state from the latest delayed observation.
+
+Open-loop rollouts, however, can amplify sensor noise over multiple prediction steps. A standard engineering response is to insert a closed-loop innovation filter ($K_\psi$, a learned Kalman-style estimator) to smooth incoming observations before rolling the dynamics model forward. We test whether this closed-loop filter is actually needed across 683 unique trained policies: an initial 468-policy experimental suite (375 PPO, 75 TD3, and 18 sim-to-sim transfer policies) and an expanded 215-policy controlled suite (125 core PPO policies, 60 newly trained $\lambda_c$-sweep policies, and 30 same-checkpoint TD3 policies) spanning Proximal Policy Optimization (PPO) \citep{schulman2017proximal}, Twin Delayed DDPG (TD3) \citep{fujimoto2018addressing}, and zero-shot physics-engine transfer (Figure~\ref{fig:overview}).
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/fig0_overview.pdf}
+\caption{\textbf{Open-loop re-anchoring versus closed-loop innovation filtering.} (a) Smooth open-loop Smith prediction resets prior model error at every incoming observation $\tilde{s}_{t-\Delta}$ and relies on bounded policy sensitivity $L_\pi^\parallel$ to damp sensor noise. (b) Closed-loop filtering blends the delayed observation with a recursive model prior, which helps against fixed smoothing or severe noise ($\sigma{=}0.10$) but risks accumulating contact-model bias under dynamics mismatch.}
+\label{fig:overview}
+\end{figure*}
+
+Our study yields four main contributions:
+\begin{enumerate}
+  \item \textbf{Limited incremental benefit of learned closed-loop filtering.} Across both the initial 468-policy suite and the expanded 215-policy controlled suite, smoothly regularized open-loop Neural Smith Prediction (\texttt{PC-NSP}) matches or outperforms learned filtering ($K_\psi$) on most PPO, TD3, and physics-engine transfer regimes. Across 36 Holm-Bonferroni corrected paired Wilcoxon tests on identical PPO checkpoints, we find no statistically significant improvement from learned filtering over open-loop prediction ($p_{\mathrm{holm}} \ge 0.052$).
+  \item \textbf{Observation-noise scaling sensitivity.} Controlled raw-space versus normalized-space noise evaluations show that raw-space Gaussian noise ($\sigma \in \{0.05, 0.10\}$) severely degrades all evaluated predictors ($0.329$--$0.405$ IQM), whereas normalized-space noise preserves strong performance ($0.777$--$0.868$ IQM), resolving an earlier protocol mismatch between baseline and regularized open-loop runs.
+  \item \textbf{Non-monotonic coupling trade-off and asymmetric delay-error sensitivity.} A 90-configuration $\lambda_c \in [0, 0.4]$ sweep characterizes a trade-off between nominal return ($\lambda_c{=}0.025$) and clean four-step / jitter robustness ($\lambda_c{=}0.200$), while delay-misspecification tests at true $\Delta{=}4$ show sharper degradation from underestimating delay ($\hat{\Delta}{=}2$: $0.202$--$0.285$) than overestimating it ($\hat{\Delta}{=}6$: $0.484$--$0.534$) across the tested MuJoCo tasks.
+  \item \textbf{Mechanistic error-gain analysis and unified zero-delay framework.} We derive a directional error-gain bound (Proposition~\ref{thm:gain}) explaining how policy smoothness damps propagated sensor noise and model error, and provide a unified zero-delay training and asynchronous-delay deployment algorithm (Algorithm~\ref{alg:nsp}).
+\end{enumerate}
+
+\section{Mechanistic Error-Gain Analysis}
+\label{sec:theory}
+Consider a continuous-control Markov decision process (MDP) with true transition dynamics $s_{t+1} = f(s_t, a_t)$, deterministic policy mean $\mu_\theta(s)$, and prediction horizon $\Delta \in \mathbb{Z}_{\ge 0}$. We index the prediction by the state at which the new command takes effect, so $a_i$ denotes the action applied in the transition from $s_i$ to $s_{i+1}$. For delayed sensing, the intervening actions are already applied; for a queued actuator delay, they must be known and scheduled to execute before the new command. At prediction-target step $t$, the rollout starts from the noisy observation $\tilde{s}_{t-\Delta}=s_{t-\Delta}+\eta_{t-\Delta}$ with $\|\eta_{t-\Delta}\|_2\le\delta$, together with the sequence of $\Delta$ intervening actions $(a_{t-\Delta}, \dots, a_{t-1})$. Given a learned one-step dynamics model $f_\phi(s,a)$ with bounded one-step error $\|f_\phi(s,a) - f(s,a)\|_2 \le \epsilon$ and an effective local state-transition Lipschitz constant $L_f > 1$ across smooth non-impact segments, an open-loop $\Delta$-step Smith rollout sets $\hat{s}^{(0)} = \tilde{s}_{t-\Delta}$ and iterates $\hat{s}^{(k+1)} = f_\phi(\hat{s}^{(k)}, a_{t-\Delta+k})$ for $k=0,\dots,\Delta{-}1$, yielding $\hat{s}_t = \hat{s}^{(\Delta)}$.
+
+\begin{proposition}[Directional Error-Gain Bound]
+\label{thm:gain}
+Let $e_t=\hat{s}_t-s_t$ be the open-loop prediction error after $\Delta$ steps, and let $\mathcal{E}_\phi$ contain the reachable pairs $(s_t,e_t)$ in the deployment regime. The directional Lipschitz constant is
+$L_\pi^{\parallel}=\sup_{(s,e)\in\mathcal{E}_\phi,\,e\ne 0}\|\mu_\theta(s+e)-\mu_\theta(s)\|_2/\|e\|_2$,
+with zero gain if every reachable residual is zero. Under Euclidean norms, the discrepancy between the deployed and clean-state actions satisfies:
+\begin{equation}
+  \|\mu_\theta(\hat{s}_t) - \mu_\theta(s_t)\|_2
+  \;\le\;
+  L_\pi^{\parallel} \left(
+    L_f^\Delta \delta \;+\; \epsilon \,\frac{L_f^\Delta - 1}{L_f - 1}
+  \right).
+  \label{eq:thm1}
+\end{equation}
+\end{proposition}
+\begin{proof}[Proof Sketch]
+Let $e^{(k)}=\hat{s}^{(k)}-s_{t-\Delta+k}$. Adding and subtracting $f(\hat{s}^{(k)},a_{t-\Delta+k})$ and applying the triangle inequality gives $\|e^{(k+1)}\|_2\le\epsilon+L_f\|e^{(k)}\|_2$, with $\|e^{(0)}\|_2=\|\eta_{t-\Delta}\|_2\le\delta$. Iterating the recurrence over $\Delta$ steps gives $\|e_t\|_2\le L_f^\Delta\delta+\epsilon(L_f^\Delta-1)/(L_f-1)$. For $e_t\ne0$, applying the definition of $L_\pi^{\parallel}$ yields Eq.~\eqref{eq:thm1}; for $e_t=0$, the action discrepancy is zero.
+\end{proof}
+
+Equation~\eqref{eq:thm1} highlights two distinct mechanisms for stabilizing delayed control under sensor noise ($\delta > 0$) and dynamics error ($\epsilon > 0$). First, attenuating the policy gain $L_\pi^\parallel$ via isotropic smoothness regularization (\texttt{CAPS}) \citep{mysore2021regularizing} or predictor-residual coupling ($\mathcal{L}_{\mathrm{couple}}$) multiplies \emph{both} the noise term $L_f^\Delta \delta$ and the model-error term $\epsilon (L_f^\Delta - 1)/(L_f - 1)$. Second, pre-filtering the delayed stream via a closed-loop innovation filter $\bar{s}_{t-\Delta} = (1 - K_\psi) \odot f_\phi(\bar{s}_{t-\Delta-1}, a_{t-\Delta-1}) + K_\psi \odot \tilde{s}_{t-\Delta}$ with learned gain $K_\psi \in (0,1)^{d_s}$ reduces the initial observation noise $\delta$ before the $\Delta$-step rollout.
+
+\begin{remark}[Why Smooth Open-Loop Re-Anchoring Often Beats Closed-Loop Neural Filtering]
+\label{rem:bias}
+In rigid-body locomotion with discontinuous ground contacts, $f_\phi$ exhibits non-zero state-dependent model bias $\epsilon > 0$, especially under gravity shifts or physics-engine mismatch. A recursive closed-loop filter trades observation noise $\delta$ against recursively accumulated prior bias from $f_\phi(\bar{s}_{t-\Delta-1}, a_{t-\Delta-1})$. When $L_\pi^\parallel$ is already regularized and $\delta$ is moderate, open-loop Smith prediction re-anchors directly to each fresh observation $\tilde{s}_{t-\Delta}$ with zero recursive bias accumulation, while small $L_\pi^\parallel$ prevents $L_f^\Delta \delta$ from destabilizing actions (Figure~\ref{fig:mech}(b)). Closed-loop learned filtering ($K_\psi$) becomes helpful primarily when observation noise dominates model bias (e.g., $\sigma = 0.10$) or when contrasted against a rigid scalar EMA that over-smooths fast contact velocities.
+\end{remark}
+
+\section{Unified Smith Prediction Framework}
+\label{sec:method}
+Under identical zero-delay ($\Delta{=}0$) training budgets, we train the dynamics predictor, policy regularizer, and optional filter online from clean rollouts, requiring no delay-specific policy retraining at deployment (Algorithm~\ref{alg:nsp}):
+
+\begin{enumerate}
+  \item \textbf{Online $K{=}4$ Autoregressive Residual Dynamics Predictor ($f_\phi$):} A 2-layer LayerNorm-SiLU multilayer perceptron (MLP) predicts normalized next states $\hat{s}_{t+1} = \mathrm{clip}(s_t + \Delta_\phi(s_t, a_t), -5, 5)$ in running Welford-normalized coordinates, updated on every rollout with an exponentially discounted $K{=}4$-step autoregressive loss ($\gamma_{\mathrm{p}} = 0.85$):
+  \begin{equation}
+    \mathcal{L}_{\mathrm{pred}}(\phi) = \frac{1}{Z} \sum_{t} \sum_{h=0}^{K-1} \gamma_{\mathrm{p}}^h \, m_{t,h} \left\| \hat{s}^{(h+1)}_t - s_{t+h+1} \right\|_2^2,
+  \end{equation}
+  where $m_{t,h} = \prod_{j=0}^h (1 - d_{t+j}) \in \{0,1\}$ masks across episode terminations $d_t$ and $Z = \sum_t \sum_{h=0}^{K-1} \gamma_{\mathrm{p}}^h m_{t,h}$.
+  \item \textbf{Policy Smoothness vs.\ Predictor-Residual Policy Coupling ($\mathcal{L}_{\mathrm{couple}}$):} To reduce Proposition~\ref{thm:gain}'s directional sensitivity $L_\pi^{\parallel}$, we compare isotropic spatial/temporal smoothness (\texttt{CAPS}) \citep{mysore2021regularizing} against \textbf{predictor-residual coupling (\texttt{Coupled-NSP})}, which penalizes policy drift along $f_\phi$'s stop-gradient rollout residuals ($\hat{s}_t$ generated from buffered actions over horizon $K$):
+  \begin{equation}
+    \mathcal{L}_{\mathrm{policy}}(\theta) = \mathcal{L}_{\mathrm{RL}}(\theta) + \lambda_c \,\mathbb{E}\!\left[\|\mu_\theta(\hat{s}_{t}) - \mu_\theta(s_{t})\|_2^2\right] + \lambda_t \,\mathbb{E}\!\left[\|\mu_\theta(s_{t+1}) - \mu_\theta(s_t)\|_2^2\right],
+  \end{equation}
+  with $\lambda_c = 0.20$ and $\lambda_t = 0.15$. Here $\mathcal{L}_{\mathrm{RL}}$ is either PPO's clipped surrogate \citep{schulman2017proximal} or TD3's deterministic actor loss $-Q_1(s, \mu_\theta(s))$ \citep{fujimoto2018addressing}. For \texttt{PC-NSP (Base OL)}, \texttt{CAPS} uses temporal weight $\lambda_t = 0.15$ and spatial weight $\lambda_s = 0.10$ with isotropic perturbations $\mathcal{N}(0, 0.05^2 I)$ in normalized space; for \texttt{PC-NSP (Matched-Reg OL)}, $\lambda_s$ is matched to $\lambda_c = 0.20$.
+  \item \textbf{Optional Closed-Loop Learned Per-Dimension Innovation Filter ($K_\psi$):} To test closed-loop filtering on the exact same policy and predictor checkpoints, we train a 2-layer LayerNorm-SiLU MLP $K_\psi(\hat{s}^{\mathrm{prior}}, \tilde{s}, |\tilde{s}-\hat{s}^{\mathrm{prior}}|) \in (0,1)^{d_s}$ (sigmoid output, initial bias $+1.5$, keeping $f_\phi$ stop-gradiented) using synthetic normalized-space noise $\sigma \in \{0.0, 0.03, 0.06, 0.10\}$ and a 1-step prior $\hat{s}^{\mathrm{prior}}$:
+  \begin{equation}
+    \mathcal{L}_{\mathrm{filt}}(\psi) = \mathbb{E}\!\left[\|\bar{s}_t - s_t\|_2^2 + 0.5\,\|f_\phi(f_\phi(\bar{s}_t, a_t), a_{t+1}) - s_{t+2}\|_2^2\right].
+  \end{equation}
+  At deployment, every checkpoint is evaluated in three identical-weight modes: Open-Loop ($\bar{s}_{t-\Delta} = \tilde{s}_{t-\Delta}$), Fixed Scalar EMA ($\kappa{=}0.5$), and Learned Filter ($K_\psi$).
+\end{enumerate}
+
+\textbf{Zero-Shot Deployment and Asynchronous / Jittered Delay Handling ($\Delta_t \neq \Delta_{t-1}$).} At test time with any timestamped delay $\Delta_t \ge 0$, we maintain an action queue of length $\Delta_{\max}{+}1$ storing $(a_{t-\Delta_{\max}-1}, \dots, a_{t-1})$, initialized at $t{=}0$ with zeros and initial observation $s_0$ replicated for $t < \Delta_t$. In open-loop mode, we anchor $\bar{s}_{\tau_t} = \tilde{s}_{t-\Delta_t}$ ($\tau_t = t - \Delta_t$) and roll $f_\phi$ forward $\Delta_t$ steps through $(a_{t-\Delta_t}, \dots, a_{t-1}) \to \hat{s}_t$. In closed-loop filtered mode, when delay is stationary ($\Delta_t = \Delta_{t-1}$ and $t > \Delta_t$), the filter propagates $\bar{s}_{\tau_{t-1}}$ one step via $f_\phi$ and blends with $\tilde{s}_{\tau_t}$; whenever $t \le \Delta_t$ or $\Delta_t \neq \Delta_{t-1}$ (burst arrivals or stale packets), our vectorized evaluator skips the recursive prior and re-anchors $\bar{s}_{\tau_t} \leftarrow \tilde{s}_{\tau_t}$ to prevent temporal misalignment (Algorithm~\ref{alg:nsp}).
+
+\begin{algorithm}[t]
+\caption{Zero-Delay Training \& Zero-Shot Delayed Deployment (Open-Loop vs.\ Filtered Modes)}
+\label{alg:nsp}
+\begin{algorithmic}[1]
+\STATE \textbf{Training (zero delay $\Delta{=}0$):} Initialize policy $\pi_\theta$, predictor $f_\phi$, and optional filter $K_\psi$.
+\FOR{each rollout batch $\{(s_t,a_t,r_t,s_{t+1},d_t)\}$, with terminal flags $d_t$}
+  \STATE Fit the dynamics predictor $f_\phi$ on clean transitions using the four-step loss $\mathcal{L}_{\mathrm{pred}}(\phi)$.
+  \STATE Generate predictions $\hat{s}_t$ with $f_\phi$ and stop gradients through the predictions.
+  \STATE Update policy parameters using $\mathcal{L}_{\mathrm{RL}}+\lambda_c\mathcal{L}_{\mathrm{couple}}+\lambda_t\mathcal{L}_{\mathrm{temp}}$ (or matched-strength \texttt{CAPS}).
+  \STATE \emph{Optional filter training:} draw noise $\sigma \in \{0,0.03,0.06,0.10\}$; keep $f_\phi$ fixed and fit $K_\psi$ via $\mathcal{L}_{\mathrm{filt}}(\psi)$.
+\ENDFOR
+\STATE \textbf{Zero-Shot Deployment (arbitrary timestamped $\Delta_t \ge 0$, noisy $\tilde{s}_{t-\Delta_t}$):}
+\IF{\texttt{mode == open\_loop} \OR $t \le \Delta_t$ \OR $\Delta_t \neq \Delta_{t-1}$}
+  \STATE Anchor $\bar{s}_{t-\Delta_t} \leftarrow \tilde{s}_{t-\Delta_t}$ (zero recursive bias; immune to jitter misalignment).
+\ELSE
+  \STATE Compute the prior $\hat{s}^{\mathrm{prior}}_{t-\Delta_t}=f_\phi(\bar{s}_{t-\Delta_t-1},a_{t-\Delta_t-1})$.
+  \STATE Choose gain $K$: fixed EMA coefficient $\kappa$ or learned filter output $K_\psi$.
+  \STATE Blend prior and observation: $\bar{s}_{t-\Delta_t}=(1-K)\odot\hat{s}^{\mathrm{prior}}_{t-\Delta_t}+K\odot\tilde{s}_{t-\Delta_t}$.
+\ENDIF
+\STATE Roll $\bar{s}_{t-\Delta_t}$ forward $\Delta_t$ steps via $f_\phi$ through $(a_{t-\Delta_t}, \dots, a_{t-1}) \to \hat{s}_t$; execute $a_t = \mu_\theta(\hat{s}_t)$.
+\end{algorithmic}
+\end{algorithm}
+
+\section{Experimental Setup}
+\textbf{Benchmarks and Scale (468 Trained Policies).} We evaluate across five GPU-vectorized MuJoCo/Brax continuous-control benchmarks \citep{todorov2012mujoco,freeman2021brax}: \texttt{Ant} (27-D state / 8-D action), \texttt{HalfCheetah} (17-D/6-D), \texttt{Hopper} (11-D/3-D), \texttt{Walker2d} (17-D/6-D), and \texttt{Humanoid} (244-D/17-D). Every PPO method (15 configurations $\times$ 5 morphologies $\times$ 5 seeds = 375 policies) is trained for 16M steps (20M on Humanoid) across 2,048 parallel environments and evaluated zero-shot over 64 episodes per condition on 23 test regimes: constant delays $\Delta \in \{0..5\}$, stochastic jitter $\Delta_t \in \{\Delta{-}1, \Delta, \Delta{+}1\}$, gravity shifts ($0.75\times, 1.25\times$ at $\Delta{=}4$), Gaussian sensor noise ($\sigma \in \{0.05, 0.10\}$ at $\Delta{=}4$), three out-of-distribution (OOD) hardware-proxy corruptions at $\Delta{=}4$ (heavy-tailed Laplace noise, temporally correlated first-order autoregressive [AR(1)] Inertial Measurement Unit [IMU] drift, and $15\%$ stochastic packet drops with zero-order hold), and zero-shot sim-to-sim physics-engine transfer from the training \texttt{spring} solver to Brax's position-based dynamics (\texttt{positional}) contact solver at $\Delta \in \{0, 4\}$ (25 \texttt{Coupled-NSP} seeds across all 5 morphologies plus 18 baseline policies across \texttt{Ant} and \texttt{HalfCheetah}). We also train 75 off-policy TD3 policies (5 methods $\times$ 3 envs $\times$ 5 seeds, 2M steps) on \texttt{Ant}, \texttt{HalfCheetah}, and \texttt{Hopper}, totaling $375 + 75 + 18 = 468$ policies.
+
+\textbf{Competitive Baselines and Controlled Ablations.}
+All Smith-prediction variants (\texttt{NSP-PPO} with no smoothness loss; \texttt{PC-NSP (1-step abl.)} with $K{=}1$; \texttt{PC-NSP (Base OL)} with $\lambda_s{=}0.10$; \texttt{PC-NSP (Matched-Reg OL)} with $\lambda_s{=}0.20$; \texttt{Coupled-NSP}) and \texttt{Vanilla PPO} / \texttt{CAPS-PPO} are trained at $\Delta{=}0$. \texttt{Delay-DR}, \texttt{AB-PPO (H=2)}, \texttt{GRU-Delay} (Gated Recurrent Unit queue encoder), and \texttt{DCAC-PPO} (asymmetric undelayed critic) \citep{bouteiller2021reinforcement} train on $\Delta \in \{0..2\}$, while \texttt{AB-PPO ($H{=}5$)} trains on $\Delta \in \{0..5\}$ \citep{chen2021delay}. \texttt{PC-NSP + Noise-Aug} trains open-loop \texttt{PC-NSP} on the $\sigma \in \{0, 0.03, 0.06, 0.10\}$ normalized-noise mixture. For same-checkpoint ablations, identical CAPS-regularized and residual-coupled checkpoints are evaluated in Open-Loop, Fixed Scalar EMA ($\kappa{=}0.5$), and Learned Filter ($K_\psi$) modes. Note that \texttt{PC-NSP (Base OL)} and earlier v1 runs added Gaussian noise in raw observation space prior to Welford normalization (which amplifies low-variance channels on Ant and Humanoid), whereas \texttt{PC-NSP (Matched-Reg OL)}, \texttt{Coupled-NSP}, and TD3 add noise in Welford-normalized space. We report Interquartile Mean (IQM) normalized by mean $\Delta{=}0$ Vanilla return with $95\%$ stratified bootstrap confidence intervals (CIs) \citep{agarwal2021deep}, one-sided paired Wilcoxon signed-rank tests ($N{=}25$), and within-environment partial Spearman correlations.
+
+\section{Results}
+\label{sec:results}
+
+\begin{table*}[t]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lccccccccccc}
+\toprule
+& \multicolumn{3}{c}{\textbf{Delay Horizon}}
+& \multicolumn{3}{c}{\textbf{Compound Shifts} ($\Delta{=}4$)}
+& \multicolumn{2}{c}{\textbf{Gaussian Noise} ($\Delta{=}4$)}
+& \multicolumn{3}{c}{\textbf{OOD Hardware} ($\Delta{=}4$)} \\
+\cmidrule(lr){2-4}\cmidrule(lr){5-7}\cmidrule(lr){8-9}\cmidrule(lr){10-12}
+\textbf{Method} & \shortstack{Nominal\\$\Delta{=}0$} & \shortstack{ID\\$\Delta{=}1$--$2$} & \shortstack{OOD\\$\Delta{=}3$--$5$}
+& Jitter & $G0.75\times$ & $G1.25\times$
+& N 0.05 & N 0.10 & Laplace & AR(1) & Drop 15\% \\
+\midrule
+Vanilla PPO & 0.962 & 0.488 & 0.086 & 0.074 & 0.082 & 0.053 & 0.052 & -- & -- & -- & -- \\
+Delay-DR ($\Delta{\le}2$) & 0.831 & 0.695 & 0.261 & 0.179 & 0.196 & 0.107 & 0.100 & -- & -- & -- & -- \\
+AB-PPO ($H{=}2$) & 0.899 & 0.726 & 0.311 & 0.213 & 0.290 & 0.177 & 0.140 & -- & -- & -- & -- \\
+CAPS-PPO & \underline{1.089} & 0.642 & 0.105 & 0.092 & 0.102 & 0.062 & 0.082 & -- & -- & -- & -- \\
+\midrule
+GRU-Delay (var.-horizon) & 0.895 & 0.773 & 0.407 & 0.357 & 0.429 & 0.342 & 0.397 & 0.406 & -- & -- & -- \\
+DCAC-PPO (asym.\ critic) & 0.931 & 0.881 & 0.451 & 0.395 & 0.462 & 0.267 & 0.406 & 0.418 & -- & -- & -- \\
+AB-PPO ($H{=}5$, $\Delta{\in}0..5$) & 0.743 & 0.687 & 0.614 & 0.602 & 0.559 & 0.568 & 0.626 & 0.617 & -- & -- & -- \\
+\midrule
+NSP-PPO (open-loop) & 1.010 & 0.935 & 0.651 & 0.522 & 0.521 & 0.594 & 0.263 & -- & -- & -- & -- \\
+PC-NSP (1-step abl.) & 1.065 & \underline{0.979} & 0.721 & 0.695 & 0.672 & 0.585 & 0.369 & -- & -- & -- & -- \\
+PC-NSP (Base OL) & \textbf{1.098} & \textbf{1.043} & \textbf{0.907} & \textbf{0.824} & \textbf{0.772} & \textbf{0.895} & 0.380 & -- & -- & -- & -- \\
+\midrule
+PC-NSP + Noise-Aug & 0.904 & 0.839 & 0.722 & 0.721 & \underline{0.731} & 0.572 & 0.716 & 0.702 & 0.716 & 0.709 & 0.689 \\
+\textbf{PC-NSP (Matched-Reg OL)} & 0.997 & 0.896 & 0.755 & 0.727 & 0.702 & 0.565 & 0.750 & \underline{0.737} & 0.748 & \textbf{0.751} & 0.694 \\
+PC-NSP + Fixed EMA ($\kappa{=}0.5$) & 0.990 & 0.855 & 0.751 & 0.717 & 0.670 & 0.538 & \textbf{0.754} & \textbf{0.739} & \underline{0.752} & 0.730 & 0.711 \\
+PC-NSP + Filter ($K_\psi$, no $\mathcal{L}_c$) & 1.008 & 0.875 & 0.716 & 0.726 & 0.690 & 0.563 & 0.725 & 0.724 & 0.721 & 0.737 & 0.677 \\
+\midrule
+\textbf{Coupled-NSP (Open-Loop)} & 0.909 & 0.854 & \underline{0.765} & \underline{0.766} & 0.700 & \underline{0.672} & \underline{0.753} & 0.719 & \textbf{0.756} & 0.734 & \underline{0.717} \\
+Coupled-NSP + Fixed EMA & 0.894 & 0.835 & 0.727 & 0.760 & 0.661 & 0.633 & 0.723 & 0.705 & 0.727 & 0.707 & 0.707 \\
+Coupled-NSP + Filter ($K_\psi$) & 0.906 & 0.847 & 0.764 & 0.764 & 0.692 & 0.666 & 0.744 & 0.724 & 0.745 & \underline{0.739} & \textbf{0.718} \\
+\bottomrule
+\end{tabular}}
+\caption{\textbf{Aggregate PPO Results Across 5 MuJoCo Benchmarks $\times$ 5 Seeds (375 Trained Policies).} PPO-normalized IQM across nominal ($\Delta{=}0$), in-distribution (ID, $\Delta{=}1$--$2$), OOD ($\Delta{=}3$--$5$), jitter ($\Delta{=}4{\pm}1$), gravity ($0.75\times, 1.25\times$ at $\Delta{=}4$), Gaussian noise ($\sigma{=}0.05, 0.10$ at $\Delta{=}4$), and OOD hardware-proxy corruptions at $\Delta{=}4$ (Laplace, AR(1) IMU drift, $15\%$ packet drop). Best in each column is \textbf{bold}; second best is \underline{underlined}; dashes indicate unmeasured regimes.}
+\label{tab:main}
+\end{table*}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/fig1_delay_cliff.pdf}
+\caption{\textbf{The Delay Cliff Across 5 MuJoCo Benchmarks (5 seeds, 95\% bootstrap CI).} Shaded regions denote OOD delays ($\Delta \in \{3,4,5\}$). Variable-horizon \texttt{GRU-Delay} and asymmetric-critic \texttt{DCAC-PPO} collapse OOD, and matched-horizon \texttt{AB-PPO (H=5)} pays a nominal conservatism tax. Both regularized open-loop Smith predictors, \texttt{PC-NSP (Matched-Reg OL)} and \texttt{Coupled-NSP (Open-Loop)}, stay flat on Ant and Humanoid and avoid OOD collapse across all five tasks without delay training, matching or outperforming closed-loop filtering (\texttt{Coupled-NSP + Filter}).}
+\label{fig:cliff}
+\end{figure*}
+
+\subsection{Model-Free OOD Collapse}
+Table~\ref{tab:main}, Table~\ref{tab:wilcoxon}, and Figure~\ref{fig:cliff} reveal a sharp separation between model-free delayed RL and regularized multi-step Smith prediction across all 375 PPO policies:
+\begin{itemize}
+  \item \textbf{\texttt{GRU-Delay} and \texttt{DCAC-PPO}:} Conditioning a recurrent queue encoder on $\Delta \in \{0..2\}$ (even with a privileged undelayed critic) achieves reasonable in-distribution performance ($0.773$--$0.881$) but collapses abruptly under OOD delays $\Delta \in \{3,4,5\}$ ($0.407$ and $0.451$ IQM; $p{=}6.0{\times}10^{-5}$ and $2.8{\times}10^{-4}$ vs.\ \texttt{Coupled-NSP + Filter}).
+  \item \textbf{Matched-Horizon \texttt{AB-PPO (H=5)}:} Training an action buffer directly across $\Delta \in \{0..5\}$ avoids complete collapse ($0.614$ OOD), but reduces nominal $\Delta{=}0$ return to $0.743$ ($p{=}0.029$) and trails both \texttt{Coupled-NSP} modes in aggregate OOD IQM ($p{=}6.0{\times}10^{-5}$ on OOD delays and $p{=}5.8{\times}10^{-4}$ at $\sigma{=}0.05$ vs.\ \texttt{Coupled-NSP + Filter}).
+\end{itemize}
+
+\subsection{Open-Loop vs.\ Filtering}
+The bottom two blocks of Table~\ref{tab:main} and Figure~\ref{fig:ablations} present controlled same-checkpoint ablations testing whether closed-loop filtering ($K_\psi$) is needed to prevent sensor-noise collapse:
+\begin{enumerate}
+  \item \textbf{Open-Loop vs.\ Filtering in the Initial Suite:} Under normalized-space noise at $\Delta{=}4$ and $\sigma{=}0.05$ in the initial 468-policy suite, \texttt{PC-NSP (Matched-Reg OL)} achieves $0.750$ IQM (versus $0.380$ for \texttt{PC-NSP (Base OL)} under raw-space noise; because those two initial conditions used different noise-injection protocols, Section~\ref{sec:controlled-suite} isolates noise scaling under matched evaluation), and reaches $0.737$ at $\sigma{=}0.10$, $0.748$ under Laplace noise, and $0.751$ under AR(1) drift with $0.997$ nominal IQM. \texttt{PC-NSP (Matched-Reg OL)} outperforms closed-loop \texttt{PC-NSP + Filter ($K_\psi$)} on \textbf{10 of 11 regimes}, outperforms \texttt{Coupled-NSP + Filter ($K_\psi$)} on \textbf{7 of 11 regimes}, and beats noise-augmented training (\texttt{PC-NSP + Noise-Aug}) across every noise regime ($0.694$--$0.751$ vs.\ $0.689$--$0.716$).
+  \item \textbf{Same-Checkpoint Open-Loop Beats Closed-Loop Filtering on 8 of 11 Regimes:} On the \emph{exact same} 25 residual-coupled checkpoints, disabling $K_\psi$ (\texttt{Coupled-NSP (Open-Loop)}) edges out \texttt{Coupled-NSP + Filter ($K_\psi$)} on $8/11$ regimes, including nominal ($0.909$ vs.\ $0.906$), clean OOD ($0.765$ vs.\ $0.764$), jitter ($0.766$ vs.\ $0.764$), $1.25{\times}$ gravity ($0.672$ vs.\ $0.666$), Gaussian $\sigma{=}0.05$ ($0.753$ vs.\ $0.744$), and heavy-tailed Laplace noise ($0.756$ vs.\ $0.745$).
+  \item \textbf{Targeted Effects in the Initial Exploratory Tests:} Comparing \texttt{Coupled-NSP (Open-Loop)} against \texttt{PC-NSP (Matched-Reg OL)} isolates predictor-residual coupling ($\mathcal{L}_{\mathrm{couple}}$): it improves robustness under heavy dynamics mismatch ($1.25{\times}$ gravity: $0.672$ vs.\ $0.565$), stochastic jitter ($0.766$ vs.\ $0.727$), and $15\%$ packet drops ($0.717$ vs.\ $0.694$), at a $\sim 9\%$ nominal return trade-off ($0.909$ vs.\ $0.997$). In this exploratory one-sided Wilcoxon suite (Table~\ref{tab:wilcoxon}), learned filtering $K_\psi$ showed an unadjusted edge at $\sigma{=}0.10$ ($0.724$ vs.\ $0.719$, $p{=}0.040$) and beat fixed scalar EMA ($\kappa{=}0.5$) on $5/7$ regimes ($p{=}0.0087$--$0.028$); however, Section~\ref{sec:controlled-suite} shows that no filtering advantage persists after Holm-Bonferroni correction across the expanded matched suite.
+\end{enumerate}
+
+At $\sigma{=}0.10$ in the initial suite, the exploratory same-checkpoint \texttt{Coupled-NSP} difference ($+0.005$ IQM, $p{=}0.040$) is smaller than the gap to \texttt{PC-NSP (Matched-Reg OL)} ($0.737$, using separate checkpoints). Appendix~\ref{sec:coupling-sensitivity} connects this trade-off to the $\lambda_c$ sweep in Section~\ref{sec:controlled-suite}.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/fig2_mechanism_prop1.pdf}
+\caption{\textbf{Rollout Error Gain and Sensor-Noise Scaling.} (a) The plotted $L_\pi^\parallel$ is an empirical directional gain based on $\|\mu_\theta(\hat{s}_t)-\mu_\theta(s_t)\|_2/\|\hat{s}_t-s_t\|_2$ along nonzero residuals from actual $\Delta{=}4$ rollouts (not a global Jacobian bound). Within-environment partial Spearman $\rho{=}-0.296$ ($p{=}8.0{\times}10^{-4}$). (b) At $\Delta{=}4$, normalized-noise open-loop methods avoid collapse (\texttt{PC-NSP Base OL} terminates at $\sigma{=}0.05$ because that initial condition used raw-space noise and was not run at $\sigma{=}0.10$).}
+\label{fig:mech}
+\end{figure*}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.72\textwidth]{figures/fig2c_td3.pdf}
+\caption{\textbf{Off-Policy TD3 Suite (75 Policies).} Across Ant, HalfCheetah, and Hopper (5 seeds), open-loop \texttt{TD3 + PC-NSP} avoids sensor-noise collapse and attains higher IQM than \texttt{TD3 + Coupled + Filter} at both tested noise levels and $1.25{\times}$ gravity.}
+\label{fig:td3}
+\end{figure}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/fig3_compound_shifts.pdf}
+\caption{\textbf{Compound Shifts and Zero-Shot Sim-to-Sim Physics-Engine Transfer.} (a) Compound shifts at $\Delta{=}4$ across all 5 MuJoCo morphologies (5 seeds). (b) Zero-shot transfer from Brax \texttt{spring} to \texttt{positional} (PBD) on Ant and HalfCheetah: \texttt{GRU-Delay} collapses at $\Delta{=}4$ ($18$--$25\%$ retention), \texttt{AB-PPO (H=5)} pays a nominal tax, and open-loop \texttt{PC-NSP (Matched-Reg OL)} outperforms closed-loop filtering under simultaneous physics-engine and latency shift.}
+\label{fig:compound}
+\end{figure*}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.98\textwidth]{figures/fig4_ablations.pdf}
+\caption{\textbf{Complete 6-Way Same-Checkpoint Causal Ablations.} Across both \texttt{CAPS}-regularized (left) and residual-coupled (right) checkpoints, open-loop Smith prediction matches or outperforms closed-loop learned filtering ($K_\psi$) on most regimes, while $K_\psi$ beats fixed scalar EMA ($\kappa{=}0.5$) on residual-coupled checkpoints ($p{=}0.0087$--$0.028$) and edges out open-loop at high noise $\sigma{=}0.10$ ($p{=}0.040$).}
+\label{fig:ablations}
+\end{figure*}
+
+\subsection{TD3 and Sim-to-Sim Transfer}
+\textbf{Off-Policy TD3 Validation (75 Policies, Table~\ref{tab:td3}).} Figure~\ref{fig:td3} and Table~\ref{tab:td3} show that smooth open-loop prediction also generalizes to off-policy deterministic actor-critic RL. Both \texttt{TD3 Vanilla} ($0.109$ OOD) and recurrent \texttt{TD3 + GRU-Delay} ($0.382$ OOD, $0.361$ noisy) collapse OOD. Open-loop \texttt{TD3 + PC-NSP} exhibits no sensor-noise collapse and outperforms \texttt{TD3 + Coupled + Filter} on $1.25{\times}$ gravity ($0.884$ vs.\ $0.858$), $\sigma{=}0.05$ ($0.932$ vs.\ $0.896$), and $\sigma{=}0.10$ ($0.914$ vs.\ $0.865$), while \texttt{TD3 + Coupled + Filter} leads on clean nominal ($1.117$) and clean OOD ($0.915$). Note that these two TD3 configurations vary both regularization (\texttt{CAPS} vs.\ $\mathcal{L}_{\mathrm{couple}}$) and filtering mode.
+
+\begin{table}[t]
+\centering
+\small
+\begin{tabular}{lcccccc}
+\toprule
+\textbf{TD3 Method} & $\Delta{=}0$ & \textbf{ID} $\Delta{=}1$--$2$ & \textbf{OOD} $\Delta{=}3$--$5$ & \textbf{G1.25+}$\Delta{=}4$ & \textbf{N.05+}$\Delta{=}4$ & \textbf{N.10+}$\Delta{=}4$ \\
+\midrule
+TD3 Vanilla & 0.991 & 0.341 & 0.109 & 0.120 & 0.098 & 0.100 \\
+TD3 + AB ($H{=}2$) & 0.798 & 0.720 & 0.269 & 0.222 & 0.222 & 0.228 \\
+TD3 + GRU-Delay & 0.954 & 0.863 & 0.382 & 0.401 & 0.361 & 0.377 \\
+\textbf{TD3 + PC-NSP (Open-Loop)} & \underline{1.057} & \underline{1.052} & \underline{0.887} & \textbf{0.884} & \textbf{0.932} & \textbf{0.914} \\
+TD3 + Coupled + Filter & \textbf{1.117} & \textbf{1.072} & \textbf{0.915} & \underline{0.858} & \underline{0.896} & \underline{0.865} \\
+\bottomrule
+\end{tabular}
+\caption{\textbf{Full 5-Method Off-Policy TD3 Validation (75 Policies: Ant, HalfCheetah, Hopper $\times$ 5 Seeds).} TD3-normalized IQM. Open-loop \texttt{TD3 + PC-NSP} avoids sensor-noise collapse and leads on the tested gravity and noise shifts.}
+\label{tab:td3}
+\end{table}
+
+\textbf{Controlled Zero-Shot Sim-to-Sim Physics-Engine Transfer (\texttt{spring} $\to$ \texttt{positional}, Table~\ref{tab:s2s}).} As a zero-hardware proxy for contact-physics mismatch, we deploy policies trained on Brax's \texttt{spring} solver zero-shot onto Brax's position-based dynamics (\texttt{positional}) solver at $\Delta \in \{0, 4\}$. Table~\ref{tab:s2s} and Figure~\ref{fig:compound}(b) show three trends under simultaneous physics-engine and latency shift. First, \texttt{GRU-Delay} collapses sharply at $\Delta{=}4$ (retaining $18.4\%$ on Ant and $24.9\%$ on HalfCheetah). Second, \texttt{AB-PPO (H=5)} retains high $\Delta{=}4$ return ($1613$ on Ant, $1162$ on HalfCheetah) but pays a steep nominal transfer penalty ($2059$ vs.\ $3719$ on Ant; $1046$ vs.\ $1511$ on HalfCheetah). Third, open-loop Smith prediction outperforms closed-loop filtering across \texttt{PC-NSP} (Ant $\Delta{=}4$: $1579$ vs.\ $1544$; HalfCheetah $\Delta{=}4$: $876$ vs.\ $804$) and on 4 of 5 morphologies for \texttt{Coupled-NSP} at $\Delta{=}4$ (Ant $1073$ vs.\ $1019$, Hopper $913$ vs.\ $905$, Walker2d $505$ vs.\ $413$, Humanoid $2239$ vs.\ $2048$; aggregate 5-env PPO-normalized IQM $0.517 \to 0.456$, $88.2\%$ delay retention vs.\ $0.499 \to 0.431$ with $K_\psi$, while \texttt{Coupled-NSP + Filter} edges open-loop on HalfCheetah at $\Delta{=}4$: $1051$ vs.\ $1036$).
+
+\begin{table}[t]
+\centering
+\small
+\begin{tabular}{lcccccc}
+\toprule
+& \multicolumn{3}{c}{\textbf{Ant (\texttt{spring} $\to$ \texttt{positional})}} & \multicolumn{3}{c}{\textbf{HalfCheetah (\texttt{spring} $\to$ \texttt{positional})}} \\
+\cmidrule(lr){2-4} \cmidrule(lr){5-7}
+\textbf{Method} & \shortstack{0 steps\\$\Delta{=}0$} & \shortstack{4 steps\\$\Delta{=}4$} & \textbf{Ret.}
+& \shortstack{0 steps\\$\Delta{=}0$} & \shortstack{4 steps\\$\Delta{=}4$} & \textbf{Ret.} \\
+\midrule
+GRU-Delay & \textbf{4005} & 739 & 18.4\% & \textbf{1711} & 426 & 24.9\% \\
+AB-PPO ($H{=}5$) & 2059 & \textbf{1613} & 78.3\% & 1046 & \textbf{1162} & 111.0\% \\
+\textbf{PC-NSP (Matched-Reg OL)} & \underline{3719} & \underline{1579} & 42.5\% & 1511 & 876 & 58.0\% \\
+PC-NSP + Filter ($K_\psi$) & 3611 & 1544 & 42.7\% & \underline{1596} & 804 & 50.3\% \\
+\textbf{Coupled-NSP (Open-Loop)} & 2344 & 1073 & 45.8\% & 1399 & 1036 & 74.1\% \\
+Coupled-NSP + Filter ($K_\psi$) & 2168 & 1019 & 47.0\% & 1398 & \underline{1051} & 75.1\% \\
+\bottomrule
+\end{tabular}
+\caption{\textbf{Controlled Zero-Shot Sim-to-Sim Physics-Engine Transfer (\texttt{spring} $\to$ \texttt{positional}).} Mean episode returns at $\Delta{=}0$ and $\Delta{=}4$ (3 seeds for baselines; 5 seeds for \texttt{Coupled-NSP}, which also spans Hopper, Walker2d, and Humanoid). Open-loop Smith prediction outperforms closed-loop filtering on Ant and on 4 of 5 morphologies for \texttt{Coupled-NSP}.}
+\label{tab:s2s}
+\end{table}
+
+\textbf{Rollout Error Gain and Return.} For each nonzero prediction residual $e_t=\hat{s}_t-s_t$ from an actual $\Delta{=}4$ rollout, the directional action gain is the finite-difference ratio
+\begin{equation}
+  g_t = \frac{\|\mu_\theta(\hat{s}_t)-\mu_\theta(s_t)\|_2}{\|\hat{s}_t-s_t\|_2}.
+\end{equation}
+Here $s_t$ is the logged undelayed state, used only for this diagnostic. The gain labeled $L_\pi^\parallel$ in Figure~\ref{fig:mech}(a) uses these rollout residual directions; it is not a worst-case Jacobian norm or the supremum in Proposition~\ref{thm:gain}. Across 125 predictor-based PPO runs, the plotted gain times $\sqrt{\mathrm{MSE}_{\Delta=4}}$ is negatively associated with normalized return after controlling for environment (partial Spearman $\rho{=}-0.296$, $p{=}8.0{\times}10^{-4}$). The proposition bounds action discrepancy; the correlation does not establish that changing the gain changes return. Appendix~\ref{sec:pendulum-pilot} reports a separate fixed-controller pendulum pilot illustrating open-loop sensing compensation outside locomotion.
+
+\subsection{Noise Space, Coupling Sweep, and Misspecification}
+\label{sec:controlled-suite}
+To disentangle noise-space scaling, coupling-weight sensitivity, delay misspecification, TD3 filtering, and inference latency, we evaluate an additional 215-policy controlled suite: 125 core PPO policies across all five MuJoCo environments (5 seeds: 0--4), 60 newly trained $\lambda_c$-sweep policies across four weights ($\lambda_c \in \{0.025, 0.050, 0.100, 0.400\} \times 5 \text{ envs} \times 3 \text{ seeds}$, reusing $\lambda_c \in \{0.000, 0.200\}$ from the core block for 90 total evaluated configurations), and 30 same-checkpoint TD3 policies across three environments (Ant, HalfCheetah, Hopper $\times$ 5 seeds), plus GPU/CPU latency benchmarks.
+
+\textbf{Matched Raw-vs-Normalized Noise and Holm-Bonferroni Tests (Figure~\ref{fig:v5-noise}).} Let $\mathrm{norm}(s) = (s - \mu_w) / \sqrt{\sigma_w^2 + 10^{-8}}$ denote running Welford observation normalization. Under \emph{raw-space} noise, perturbation precedes normalization: $\tilde{s}_{t-\Delta}^{\mathrm{raw}} = \mathrm{norm}(s_{t-\Delta} + \eta)$ with $\eta \sim \mathcal{N}(0, \sigma^2 I)$; under \emph{normalized-space} noise, perturbation follows normalization: $\tilde{s}_{t-\Delta}^{\mathrm{norm}} = \mathrm{norm}(s_{t-\Delta}) + \eta$. Because raw MuJoCo state coordinates span heterogeneous scales, the same numerical $\sigma$ induces substantially larger effective perturbations in raw space whenever coordinate standard deviations are below $1$. Under matched evaluation at $\Delta{=}4$, raw-space noise degrades all predictors strongly ($0.362$--$0.405$ IQM at $\sigma{=}0.05$; $0.329$--$0.375$ at $\sigma{=}0.10$), whereas normalized-space noise preserves high return (\texttt{PC-NSP Matched-Reg OL}: $0.868$ at $\sigma{=}0.05$, $0.799$ at $\sigma{=}0.10$; \texttt{Coupled-NSP OL}: $0.859$ and $0.807$; \texttt{Coupled-NSP + Filter}: $0.859$ and $0.817$). Across 36 two-sided paired Wilcoxon signed-rank tests ($N{=}25$ env-seed pairs, Holm-Bonferroni corrected across 9 scenarios $\times$ 4 model pairs), we find no statistically significant improvement from learned filtering over same-checkpoint open-loop prediction ($p_{\mathrm{holm}}{=}0.079$ at $\Delta{=}4$, $p_{\mathrm{holm}}{=}0.052$ at $15\%$ packet drop, $p_{\mathrm{holm}}{=}1.0$ across noise and gravity shifts). Paired mean differences (\texttt{Coupled OL} minus \texttt{+Filter}, 95\% bootstrap CI) are $+0.0192$ ($[+0.0070, +0.0347]$) at $\Delta{=}4$, $+0.0063$ ($[-0.0118, +0.0252]$) at $\sigma{=}0.05$ normalized noise, $+0.0129$ ($[-0.0097, +0.0383]$) at $\sigma{=}0.10$ normalized noise, $-0.0009$ ($[-0.0136, +0.0120]$) at $1.25{\times}$ gravity, and $-0.0466$ ($[-0.0748, -0.0211]$) at $15\%$ packet drop.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.98\textwidth]{figures/fig_matched_noise.pdf}
+\caption{\textbf{Matched Raw-vs-Normalized Noise and Shift Ablations (125 PPO Policies, 5 Envs $\times$ 5 Seeds).} Normalized IQM with 95\% bootstrap CIs at $\Delta{=}4$ across clean delay, raw vs.\ normalized sensor noise ($\sigma \in \{0.05, 0.10\}$), $1.25{\times}$ gravity, and $15\%$ packet drops on identical checkpoints.}
+\label{fig:v5-noise}
+\end{figure*}
+
+\textbf{Coupling-Weight $\lambda_c$ Sweep and Delay Misspecification (Figures~\ref{fig:v5-lambda}--\ref{fig:v5-misspec}).} Evaluating $\lambda_c \in \{0.000$, $0.025$, $0.050$, $0.100$, $0.200$, $0.400\}$ across 90 configurations (seeds 0--2, vs.\ 5 seeds in the core block) reveals a non-monotonic empirical trade-off: $\lambda_c{=}0.025$ achieves the highest observed nominal ($1.031$), $1.25{\times}$ gravity ($0.851$), and raw-noise ($0.432$) IQM, $\lambda_c{=}0.200$ peaks on clean OOD $\Delta{=}4$ ($0.923$), normalized noise ($0.876$), and jitter ($0.775$), while $\lambda_c{=}0.400$ exhibits over-regularization on nominal return ($0.894$) and OOD $\Delta{=}4$ ($0.751$); these values reflect the tested sweep rather than universally optimal settings. For delay misspecification, assumed delay $\hat{\Delta}$ sets the predictor's initial observation index $\tilde{s}_{t-\hat{\Delta}}$, action-history slice $(a_{t-\hat{\Delta}},\dots,a_{t-1})$, and rollout depth $\hat{\Delta}$. At true $\Delta{=}4$, overestimating delay ($\hat{\Delta}{=}5$: $0.657$--$0.736$; $\hat{\Delta}{=}6$: $0.484$--$0.534$) degrades more gracefully than underestimating it ($\hat{\Delta}{=}2$: $0.202$--$0.285$) across the evaluated MuJoCo tasks and predictors. Under unobserved variable delay $\Delta \sim \mathcal{U}\{2..6\}$ with fixed $\hat{\Delta}{=}4$, \texttt{PC-NSP Matched-Reg OL} retains $0.687$ IQM (\texttt{Coupled OL}: $0.645$), and under combined observation+action delay ($d_{\mathrm{obs}}{=}2, d_{\mathrm{act}}{=}2$), all predictor variants retain $0.833$--$0.899$ IQM.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.98\textwidth]{figures/fig_lambda_pareto.pdf}
+\caption{\textbf{Coupling-Weight $\lambda_c$ Pareto Frontier (90 Configurations, 60 Newly Trained Policies, Seeds 0--2).} Small coupling ($\lambda_c{=}0.025$) maximizes nominal and gravity-shift return, whereas $\lambda_c{=}0.200$ maximizes OOD $\Delta{=}4$ and jitter robustness before over-regularization sets in at $\lambda_c{=}0.400$.}
+\label{fig:v5-lambda}
+\end{figure*}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.98\textwidth]{figures/fig_delay_misspec.pdf}
+\caption{\textbf{Delay Estimation Error, Unobserved Variable Delay, and Combined Obs+Act Delay.} Overestimating delay ($\hat{\Delta}{>}\Delta$) degrades less severely than underestimating it ($\hat{\Delta}{<}\Delta$) on the tested environments, and smooth open-loop Smith prediction retains $0.687$ IQM under unobserved $\Delta \sim \mathcal{U}\{2..6\}$.}
+\label{fig:v5-misspec}
+\end{figure*}
+
+\textbf{Same-Checkpoint TD3 Ablation and Model Inference Latency (Figures~\ref{fig:v5-td3}--\ref{fig:v5-latency}).} Distinct from the initial 75-policy TD3 suite (5 methods $\times$ 3 envs $\times$ 5 seeds), we evaluate 30 independently trained same-checkpoint TD3 policies (2 families: \texttt{TD3 PC-NSP} and \texttt{TD3 Coupled} $\times$ 3 envs $\times$ 5 seeds; 60 OL/Filter runs). Open-loop \texttt{TD3 PC-NSP} scores higher than \texttt{+Filter} at $\Delta{=}4$ ($0.839$ vs.\ $0.819$), normalized noise $\sigma{=}0.05$ ($0.835$ vs.\ $0.814$, exploratory $p_{\mathrm{raw}}{=}0.012$, $p_{\mathrm{holm}}{=}0.125$ across 10 TD3 tests), and $1.25{\times}$ gravity ($0.835$ vs.\ $0.793$, exploratory $p_{\mathrm{raw}}{=}0.030$, $p_{\mathrm{holm}}{=}0.271$); thus, no TD3 filtering or open-loop difference is statistically significant after Holm adjustment. Model-only forward latency is profiled in \texttt{float32} at batch size $1$ ($50$ warm-up, $500$ timed iterations with \texttt{jax.block\_until\_ready}) on Kaggle T4 GPU and host CPU. At $K{=}4$, \texttt{PC-NSP (OL)} takes $0.498$~ms p50 ($0.518$~ms p95 / $0.534$~ms p99) on GPU and $0.161$~ms p50 ($0.230$ / $0.358$~ms) on CPU for Ant ($0.552$~ms p50 / $0.662$ / $0.715$~ms GPU; $0.217$~ms p50 / $0.410$ / $0.476$~ms CPU for Humanoid), versus $0.664$--$0.736$~ms GPU p50 ($0.244$--$0.416$~ms CPU p50) when adding $K_\psi$. These figures measure neural-network inference only rather than end-to-end physical robotic control latency (which also includes sensor acquisition, middleware transport, and actuator I/O).
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.92\textwidth]{figures/fig_td3_ablation.pdf}
+\caption{\textbf{Same-Checkpoint TD3 Ablation (30 Checkpoints, 3 Envs $\times$ 5 Seeds).} Open-loop \texttt{TD3 PC-NSP} matches or exceeds closed-loop filtering on identical checkpoints across OOD delay, normalized noise, and gravity shift ($p_{\mathrm{holm}} \ge 0.125$).}
+\label{fig:v5-td3}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.92\textwidth]{figures/fig_latency_benchmark.pdf}
+\caption{\textbf{Model-Only Inference Latency and Reciprocal Throughput (Ant \& Humanoid, GPU \& CPU, Batch=1, \texttt{float32}).} Four-step open-loop Smith prediction runs in $0.50$--$0.55$~ms GPU p50 ($0.16$--$0.38$~ms CPU p50) without the extra latency of $K_\psi$ (reciprocal throughput reflects model forward time only, not physical closed-loop control rate).}
+\label{fig:v5-latency}
+\end{figure}
+
+\FloatBarrier
+\section{Related Work}
+\paragraph{Delayed-Observation and Delayed-Action RL.} Early work lifts constant-delay MDPs into Markovian augmented-state MDPs by concatenating $s_{t-\Delta}$ with the $\Delta$ in-flight actions \citep{katsikopoulos2003markov,walsh2009learning,schuitema2010control}. Deep RL adapts this via action-buffer policies \citep{chen2021delay,nath2021revisiting}, recurrent and transformer encoders over variable-length queues \citep{bouteiller2021reinforcement,liotet2022delayed,wang2023addressing}, asymmetric actor-critic architectures conditioning the critic on undelayed states \citep{bouteiller2021reinforcement}, and auxiliary belief or imitation objectives \citep{liotet2022delayed,valensi2024tree,wu2024boosting}. Model-based delayed-RL methods instead predict the current state forward using learned dynamics \citep{ramstedt2019real,chen2021delay,derman2021acting,karamzade2024reinforcement}, echoing the classical Smith predictor \citep{smith1957closer}. World-model control frameworks \citep{janner2019when,hafner2023mastering,hansen2024tdmpc2} also demonstrate multi-step prediction, yet prior delayed-RL studies neither isolate policy smoothness under compound sensor noise nor perform controlled same-checkpoint ablations of open-loop versus closed-loop neural filtering.
+
+\paragraph{Sim-to-Real Latency, Smoothness, and Differentiable Filtering.} Physical robot deployments commonly mitigate latency via domain randomization \citep{tobin2017domain,peng2018sim,tan2018sim,hwangbo2019learning,margolis2024rapid}, action chunking \citep{zhao2023learning}, or smoothness penalties such as \texttt{CAPS} \citep{mysore2021regularizing} and Lipschitz-regularized RL \citep{shen2020deep,kobayashi2022l2c2}. However, \texttt{CAPS} alone without delay compensation collapses at $\Delta \ge 2$ ($0.105$ OOD IQM), while broad delay randomization incurs a nominal conservatism tax. Differentiable Kalman filters and learned belief estimators \citep{haarnoja2016backprop,karkus2018particle,lee2020multimodal,kloss2021train} learn filtering gains end-to-end from noisy streams. Our study across PPO \citep{schulman2017proximal} and TD3 \citep{fujimoto2018addressing} clarifies when differentiable filtering helps and when regularized open-loop Smith prediction achieves higher return without recursive model-bias accumulation.
+
+\section{Conclusion and Discussion}
+\textbf{Practical Design Guidelines.} Our combined 683-policy study suggests three guidelines within the tested simulation scope:
+(1) \emph{Avoid bounded-horizon recurrent queue encoders when test delays may exceed training delays:} \texttt{GRU-Delay} and \texttt{DCAC-PPO} collapse OOD and under physics-engine shift.
+(2) \emph{Default to smoothly regularized open-loop Neural Smith Prediction:} \texttt{PC-NSP (Matched-Reg OL)} or lightly coupled \texttt{Coupled-NSP} ($\lambda_c{=}0.025$) preserves nominal return and avoids recursive filter bias, though raw-space sensor noise still causes substantial degradation.
+(3) \emph{Do not default to learned closed-loop filtering ($K_\psi$):} while $K_\psi$ outperformed fixed scalar EMA on $5/7$ initial regimes and showed an exploratory unadjusted edge at $\sigma{=}0.10$ ($p{=}0.040$), we find no statistically significant improvement from learned filtering over same-checkpoint open-loop prediction after Holm-Bonferroni correction across the 36-comparison PPO family ($p_{\mathrm{holm}} \ge 0.052$) or the 10-comparison TD3 family ($p_{\mathrm{holm}} \ge 0.125$), and $K_\psi$ adds model-forward latency ($0.664$--$0.736$~ms vs.\ $0.498$--$0.552$~ms GPU p50).
+
+\textbf{Limitations.} (1) Smith prediction assumes timestamped delays $\Delta_t$ and full-state Markov observations; inferring unknown latency and handling partial observability remain open problems. (2) Fixed-delay training and evaluation extend up to $\Delta{=}5$, while our misspecification stress tests reach $\Delta{=}6$ ($\Delta \sim \mathcal{U}\{2..6\}$); there is no physical robot evaluation, and the pendulum pilot (Appendix~\ref{sec:pendulum-pilot}) illustrates fixed-controller sensing compensation without testing the learned RL method. (3) Our latency measurements capture neural-network forward inference only (batch size $1$, \texttt{float32}), not end-to-end physical robotic closed-loop latency.
+
+\textbf{Conclusion.} Across 683 unique trained policies (an initial 468-policy suite and a 215-policy controlled suite spanning PPO, TD3, and sim-to-sim transfer), we find that observation-noise scaling strongly governs delayed-RL stability, with raw-space noise degrading all predictors while normalized-space noise preserves high return. Across our corrected multiple-comparison analyses, we find no statistically significant incremental benefit from learned recursive filtering ($K_\psi$) over same-checkpoint open-loop Smith prediction, while open-loop rollouts avoid extra filtering latency ($0.50$--$0.55$~ms GPU p50; $0.16$--$0.38$~ms CPU p50). A coupling-weight sweep reveals a non-monotonic trade-off between $\lambda_c{=}0.025$ and $\lambda_c{=}0.200$, and misspecification tests show sharper sensitivity to underestimating than overestimating delay on the tested locomotion benchmarks. Physical hardware validation, unknown-latency inference, and partial observability remain key next steps.
+
+\begin{thebibliography}{35}
+
+\bibitem[Agarwal et al.(2021)]{agarwal2021deep}
+R.~Agarwal, M.~Schwarzer, P.~S. Castro, A.~C. Courville, and M.~Bellemare.
+\newblock Deep reinforcement learning at the edge of the statistical precipice.
+\newblock \emph{NeurIPS}, 2021.
+
+\bibitem[Bouteiller et al.(2021)]{bouteiller2021reinforcement}
+Y.~Bouteiller, S.~Ramstedt, G.~Beltrame, C.~Pal, and J.~Binas.
+\newblock Reinforcement learning with random delays.
+\newblock \emph{ICLR}, 2021.
+
+\bibitem[Chen et al.(2021)]{chen2021delay}
+B.~Chen, M.~Xu, L.~Li, and D.~Zhao.
+\newblock Delay-aware model-based reinforcement learning for continuous control.
+\newblock \emph{Neurocomputing}, 2021.
+
+\bibitem[Derman et al.(2021)]{derman2021acting}
+E.~Derman, G.~Dalal, and S.~Mannor.
+\newblock Acting in delayed environments with non-stationary Markov policies.
+\newblock \emph{ICLR}, 2021.
+
+\bibitem[Freeman et al.(2021)]{freeman2021brax}
+C.~D. Freeman, E.~Frey, A.~Raichuk, S.~Girgin, I.~Mordatch, and O.~Bachem.
+\newblock Brax: A differentiable physics engine for large scale rigid body simulation.
+\newblock \emph{NeurIPS}, 2021.
+
+\bibitem[Fujimoto et al.(2018)]{fujimoto2018addressing}
+S.~Fujimoto, H.~van Hoof, and D.~Meger.
+\newblock Addressing function approximation error in actor-critic methods.
+\newblock \emph{ICML}, 2018.
+
+\bibitem[Haarnoja et al.(2016)]{haarnoja2016backprop}
+T.~Haarnoja, A.~Ajay, S.~Levine, and P.~Abbeel.
+\newblock Backprop KF: Learning discriminative deterministic state estimators.
+\newblock \emph{NeurIPS}, 2016.
+
+\bibitem[Hafner et al.(2025)]{hafner2023mastering}
+D.~Hafner, J.~Pasukonis, J.~Ba, and T.~Lillicrap.
+\newblock Mastering diverse control tasks through world models.
+\newblock \emph{Nature}, 2025.
+
+\bibitem[Hansen et al.(2024)]{hansen2024tdmpc2}
+N.~Hansen, H.~Su, and X.~Wang.
+\newblock TD-MPC2: Scalable, robust world models for continuous control.
+\newblock \emph{ICLR}, 2024.
+
+\bibitem[Hwangbo et al.(2019)]{hwangbo2019learning}
+J.~Hwangbo, J.~Lee, A.~Dosovitskiy, D.~Bellicoso, V.~Tsounis, V.~Koltun, and M.~Hutter.
+\newblock Learning agile and dynamic motor skills for legged robots.
+\newblock \emph{Science Robotics}, 2019.
+
+\bibitem[Janner et al.(2019)]{janner2019when}
+M.~Janner, J.~Fu, M.~Zhang, and S.~Levine.
+\newblock When to trust your model: Model-based policy optimization.
+\newblock \emph{NeurIPS}, 2019.
+
+\bibitem[Karamzade et al.(2024)]{karamzade2024reinforcement}
+A.~Karamzade, K.~Kim, M.~Kalsi, and R.~Fox.
+\newblock Reinforcement learning from delayed observations via world models.
+\newblock \emph{RLC}, 2024.
+
+\bibitem[Karkus et al.(2018)]{karkus2018particle}
+P.~Karkus, D.~Hsu, and W.~S. Lee.
+\newblock Particle filter networks with application to visual localization.
+\newblock \emph{CoRL}, 2018.
+
+\bibitem[Katsikopoulos \& Engelbrecht(2003)]{katsikopoulos2003markov}
+K.~V. Katsikopoulos and S.~E. Engelbrecht.
+\newblock Markov decision processes with delays and asynchronous cost collection.
+\newblock \emph{IEEE Trans.\ Automatic Control}, 2003.
+
+\bibitem[Kloss et al.(2021)]{kloss2021train}
+A.~Kloss, G.~Martius, and J.~Bohg.
+\newblock How to train your differentiable filter.
+\newblock \emph{Autonomous Robots}, 2021.
+
+\bibitem[Kobayashi(2022)]{kobayashi2022l2c2}
+T.~Kobayashi.
+\newblock L2C2: Locally Lipschitz continuous constraint towards stable and smooth reinforcement learning.
+\newblock \emph{IROS}, 2022.
+
+\bibitem[Lee et al.(2020)]{lee2020multimodal}
+M.~A. Lee, B.~Yi, R.~Mart\'in-Mart\'in, S.~Savarese, and J.~Bohg.
+\newblock Multimodal sensor fusion with differentiable filters.
+\newblock \emph{IROS}, 2020.
+
+\bibitem[Liotet et al.(2022)]{liotet2022delayed}
+P.~Liotet, D.~Maran, L.~Bisi, and M.~Restelli.
+\newblock Delayed reinforcement learning by imitation.
+\newblock \emph{ICML}, 2022.
+
+\bibitem[Margolis et al.(2024)]{margolis2024rapid}
+G.~B. Margolis, G.~Yang, K.~Paigwar, T.~Chen, and P.~Agrawal.
+\newblock Rapid locomotion via reinforcement learning.
+\newblock \emph{IJRR}, 2024.
+
+\bibitem[Mysore et al.(2021)]{mysore2021regularizing}
+S.~Mysore, B.~Mabsout, R.~Mancuso, and K.~Saenko.
+\newblock Regularizing action policies for smooth control with reinforcement learning.
+\newblock \emph{ICRA}, 2021.
+
+\bibitem[Nath et al.(2021)]{nath2021revisiting}
+S.~Nath, M.~Baranwal, and H.~Khadilkar.
+\newblock Revisiting state augmentation methods for reinforcement learning with stochastic delays.
+\newblock \emph{CIKM}, 2021.
+
+\bibitem[Peng et al.(2018)]{peng2018sim}
+X.~B. Peng, M.~Andrychowicz, W.~Zaremba, and P.~Abbeel.
+\newblock Sim-to-real transfer of robotic control with dynamics randomization.
+\newblock \emph{ICRA}, 2018.
+
+\bibitem[Ramstedt \& Pal(2019)]{ramstedt2019real}
+S.~Ramstedt and C.~Pal.
+\newblock Real-time reinforcement learning.
+\newblock \emph{NeurIPS}, 2019.
+
+\bibitem[Schuitema et al.(2010)]{schuitema2010control}
+E.~Schuitema, L.~Bu\c{s}oniu, R.~Babu\v{s}ka, and P.~Jonker.
+\newblock Control delay in reinforcement learning for real-time dynamic systems: A memoryless approach.
+\newblock \emph{IROS}, 2010.
+
+\bibitem[Schulman et al.(2017)]{schulman2017proximal}
+J.~Schulman, F.~Wolski, P.~Dhariwal, A.~Radford, and O.~Klimov.
+\newblock Proximal policy optimization algorithms.
+\newblock \emph{arXiv:1707.06347}, 2017.
+
+\bibitem[Shen et al.(2020)]{shen2020deep}
+Q.~Shen, Y.~Li, H.~Jiang, Z.~Wang, and T.~Zhao.
+\newblock Deep reinforcement learning with robust and smooth policy.
+\newblock \emph{ICML}, 2020.
+
+\bibitem[Smith(1957)]{smith1957closer}
+O.~J.~M. Smith.
+\newblock Closer control of loops with dead time.
+\newblock \emph{Chemical Engineering Progress}, 1957.
+
+\bibitem[Tan et al.(2018)]{tan2018sim}
+J.~Tan, T.~Zhang, E.~Coumans, A.~Iscen, Y.~Bai, D.~Hafner, S.~Bohez, and V.~Vanhoucke.
+\newblock Sim-to-real: Learning agile locomotion for quadruped robots.
+\newblock \emph{RSS}, 2018.
+
+\bibitem[Tobin et al.(2017)]{tobin2017domain}
+J.~Tobin, R.~Fong, A.~Ray, J.~Schneider, W.~Zaremba, and P.~Abbeel.
+\newblock Domain randomization for transferring deep neural networks from simulation to the real world.
+\newblock \emph{IROS}, 2017.
+
+\bibitem[Todorov et al.(2012)]{todorov2012mujoco}
+E.~Todorov, T.~Erez, and Y.~Tassa.
+\newblock MuJoCo: A physics engine for model-based control.
+\newblock \emph{IROS}, 2012.
+
+\bibitem[Valensi et al.(2024)]{valensi2024tree}
+D.~Valensi, E.~Derman, S.~Mannor, and G.~Dalal.
+\newblock Tree search-based policy optimization under stochastic execution delay.
+\newblock \emph{ICLR}, 2024.
+
+\bibitem[Walsh et al.(2009)]{walsh2009learning}
+T.~J. Walsh, A.~Nouri, L.~Li, and M.~L. Littman.
+\newblock Learning and planning in environments with delayed feedback.
+\newblock \emph{JAAMAS}, 2009.
+
+\bibitem[Wang et al.(2024)]{wang2023addressing}
+W.~Wang, D.~Han, X.~Luo, and D.~Li.
+\newblock Addressing signal delay in deep reinforcement learning.
+\newblock \emph{ICLR}, 2024.
+
+\bibitem[Wu et al.(2024)]{wu2024boosting}
+Q.~Wu, S.~S. Zhan, Y.~Wang, Y.~Wang, C.-W. Lin, C.~Lv, Q.~Zhu, J.~Schmidhuber, and C.~Huang.
+\newblock Boosting reinforcement learning with strongly delayed feedback through auxiliary short delays.
+\newblock \emph{ICML}, 2024.
+
+\bibitem[Zhao et al.(2023)]{zhao2023learning}
+T.~Z. Zhao, V.~Kumar, S.~Levine, and C.~Finn.
+\newblock Learning fine-grained bimanual manipulation with low-cost hardware.
+\newblock \emph{RSS}, 2023.
+\end{thebibliography}
+
+\clearpage
+\appendix
+\section*{\Large Appendix}
+\section{Tests and Hyperparameters}
+
+Table~\ref{tab:wilcoxon} reports one-sided paired Wilcoxon signed-rank tests across $N{=}25$ environment--seed pairs comparing \texttt{Coupled-NSP + Filter} against baselines and same-checkpoint ablations.
+
+\begin{table}[ht]
+\centering
+\small
+\setlength{\tabcolsep}{4pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lcccc}
+\toprule
+\textbf{Comparator} & \textbf{OOD $\Delta{=}3$--$5$} & \textbf{Noise $\sigma{=}0.05$} & \textbf{Noise $\sigma{=}0.10$} & \textbf{AR(1) Drift} \\
+\midrule
+vs.\ \texttt{GRU-Delay} & $+0.359$ ($\mathbf{6.0 \times 10^{-5}}$) & $+0.365$ ($\mathbf{4.4 \times 10^{-5}}$) & $+0.352$ ($\mathbf{2.3 \times 10^{-5}}$) & -- \\
+vs.\ \texttt{DCAC-PPO} & $+0.317$ ($\mathbf{2.8 \times 10^{-4}}$) & $+0.332$ ($\mathbf{1.4 \times 10^{-4}}$) & $+0.305$ ($\mathbf{4.0 \times 10^{-4}}$) & -- \\
+vs.\ \texttt{AB-PPO (H=5)} & $+0.216$ ($\mathbf{6.0 \times 10^{-5}}$) & $+0.193$ ($\mathbf{5.8 \times 10^{-4}}$) & $+0.185$ ($\mathbf{6.5 \times 10^{-4}}$) & -- \\
+vs.\ \texttt{PC-NSP (Base OL)} & $-0.108$ ($0.92$) & $+0.293$ ($\mathbf{4.8 \times 10^{-3}}$) & n.r. & -- \\
+vs.\ \texttt{PC-NSP + Noise-Aug} & $+0.071$ ($0.13$) & $+0.072$ ($0.11$) & $+0.057$ ($0.16$) & $+0.065$ ($0.13$) \\
+vs.\ \texttt{Coupled-NSP + Fixed EMA} (same ckpt) & $+0.023$ ($\mathbf{2.3 \times 10^{-2}}$) & $+0.030$ ($\mathbf{2.8 \times 10^{-2}}$) & $+0.020$ ($\mathbf{1.1 \times 10^{-2}}$) & $+0.031$ ($\mathbf{8.7 \times 10^{-3}}$) \\
+vs.\ \texttt{Coupled-NSP (Open-Loop)} (same ckpt) & $-0.006$ ($0.80$) & $-0.019$ ($0.23$) & $+0.005$ IQM ($\mathbf{4.0 \times 10^{-2}}$) & $-0.012$ ($0.82$) \\
+\bottomrule
+\end{tabular}}
+\caption{\textbf{One-Sided Paired Wilcoxon Signed-Rank Tests ($N{=}25$ Environment--Seed Pairs).} Each row compares \texttt{Coupled-NSP + Filter} with the named baseline. Entries show the mean paired difference (except the $\sigma{=}0.10$ same-checkpoint cell, which reports the IQM difference $+0.005$) and one-sided $p$-value in parentheses; because Wilcoxon tests rank signed differences, skewed outliers can yield a negative mean paired difference alongside $p<0.5$ or a positive IQM gap. Bold denotes $p<0.05$; n.r.\ (not run) and dashes indicate unreported comparisons. Noise and drift use $\Delta{=}4$.}
+\label{tab:wilcoxon}
+\end{table}
+
+\textbf{PPO Backbone.} 2-layer 256-unit SiLU actor and critic with orthogonal initialization, running Welford observation normalization clipped to $[-5,5]$, 2,048 parallel environments, unroll horizon $10$ (batch size $20{,}480$), Generalized Advantage Estimation (GAE) $\lambda{=}0.95$, $\gamma{=}0.99$, clip $\epsilon{=}0.2$, $8$ minibatches, $4$ epochs, Adam learning rate $3{\times}10^{-4}$, value-loss coefficient $0.5$, entropy coefficient $10^{-2}$ (Ant), and gradient-norm clip $0.5$.
+
+\textbf{Predictor, Coupling, and Filter Modules.} Dynamics predictor $f_\phi$: 2-layer 256-unit LayerNorm-SiLU residual MLP, $K{=}4$, $\gamma_{\mathrm{p}}{=}0.85$, 2 Adam steps/rollout (learning rate $10^{-3}$). Residual coupling weights $\lambda_c{=}0.20, \lambda_t{=}0.15$. Optional innovation filter $K_\psi$: 2-layer 128-unit LayerNorm-SiLU MLP with sigmoid output and bias $+1.5$, noise mixture $\sigma \in \{0.0, 0.03, 0.06, 0.10\}$, 2 Adam steps/rollout (learning rate $10^{-3}$).
+
+\textbf{Off-Policy TD3.} 256 parallel environments, 2M steps, 160k on-GPU replay buffer, batch size 256, 32 gradient steps per 8-step chunk, warmup 4 chunks, actor delay 2, exploration noise $\mathcal{N}(0, 0.15^2)$, target smoothing $\sigma{=}0.2$ clipped to $0.5$, Polyak $\tau{=}0.005$, Adam learning rate $3{\times}10^{-4}$, with $f_\phi$ and $K_\psi$ updated from replay mini-batches.
+
+\subsection{Coupling Weight Trade-off}
+\label{sec:coupling-sensitivity}
+Table~\ref{tab:main} compares the configured residual-coupled open-loop method ($\lambda_c{=}0.20$) with matched-strength \texttt{CAPS}, which penalizes isotropic state perturbations ($\epsilon \sim \mathcal{N}(0, 0.05^2 I)$). Across the initial five PPO benchmarks, the residual-coupled method has lower nominal IQM ($0.909$ vs.\ $0.997$), but higher IQM under $1.25{\times}$ gravity at $\Delta{=}4$ ($0.672$ vs.\ $0.565$) and jitter ($0.766$ vs.\ $0.727$). Section~5.5 (Figure~\ref{fig:v5-lambda}) evaluates the full within-method sweep $\lambda_c \in \{0.000, 0.025, 0.050, 0.100, 0.200, 0.400\}$ across 90 configurations, confirming that $\lambda_c{=}0.025$ preserves nominal return ($1.031$) while improving gravity and raw-noise robustness.
+
+\subsection{Pendulum Control Pilot}
+\label{sec:pendulum-pilot}
+On Gymnasium \texttt{Pendulum-v1}, we compare the same saturated, nominal-gravity linear-quadratic regulator acting on a stale observation or using analytic open-loop Smith prediction. The predictor advances the timestamped observation through the known applied actions; latency affects sensing only. Each of three seeds contributes 24 paired near-upright episodes of 200 steps, with matched resets and noise draws. At a four-step delay (200\,ms) and nominal gravity, mean return with Gaussian noise ($0.05$\,rad and $0.05$\,rad/s standard deviations in angle and angular velocity) is $-1168$ with stale observations and $-2$ with prediction; with both noise and $25\%$ greater plant gravity, the corresponding means are $-1278$ and $-570$. Smith prediction improves return in both cases, though performance degrades under combined noise and model mismatch. At nominal gravity with noise, prediction also produces a larger mean action error relative to clean current-state feedback along its own trajectory ($0.81$ vs.\ $0.29$ torque units) because the two controllers visit different states. This pilot tests open-loop compensation for delayed sensing in upright stabilization and does not test learned residual coupling, a neural filter, physical actuator latency, or Proposition~\ref{thm:gain}'s pointwise bound under bounded noise.
+
+\end{document}
